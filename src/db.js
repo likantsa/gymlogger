@@ -110,6 +110,16 @@ export async function deleteSession(id, d = db) {
   });
 }
 
+/** Replace a started workout with another template on the same day. Deletes its logged sets. */
+export async function switchSession(id, templateId, d = db) {
+  return d.transaction('rw', d.sessions, d.sets, d.templates, async () => {
+    const old = await d.sessions.get(id);
+    await d.sets.where('sessionId').equals(id).delete();
+    await d.sessions.delete(id);
+    return startSession(templateId, old.date, d);
+  });
+}
+
 export async function setCurrentIndex(id, i, d = db) { await d.sessions.update(id, { currentIndex: i }); }
 
 // ---------------------------------------------------------------------------

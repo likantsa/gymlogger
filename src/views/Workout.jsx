@@ -6,6 +6,7 @@ import {
 import { useLive, useWakeLock, useTick, useSwipe, go } from '../hooks.js';
 import { Sheet, Stepper, Confirm, fmt, parseNum, weightLabel, repRange } from '../ui.jsx';
 import { SwapSheet } from './SwapSheet.jsx';
+import { ChangeWorkoutSheet } from './ChangeWorkoutSheet.jsx';
 
 // ---------- rest timer (persisted so it survives a reload) ----------
 const REST_KEY = 'gymlog.rest';
@@ -262,7 +263,8 @@ export function Workout({ sessionId }) {
             );
           })}
           {!active && <button class="btn btn-block" onClick={async () => { try { await reopenSession(sessionId); setSheet(null); } catch (e) { alert(e.message); } }}>Reopen workout</button>}
-          <button class="btn btn-ghost btn-block danger-text" onClick={() => setSheet('delete')}>Delete this workout…</button>
+          {active && <button class="btn btn-block" onClick={() => setSheet('change')}>Change or cancel workout…</button>}
+          {!active && <button class="btn btn-ghost btn-block danger-text" onClick={() => setSheet('delete')}>Delete this workout…</button>}
         </Sheet>
       )}
 
@@ -281,6 +283,8 @@ export function Workout({ sessionId }) {
           : <Confirm title="Finish workout?" text={`${sets.length} sets logged. ${session.items.filter((it) => sets.filter((x) => x.slotId === it.slotId).length < it.sets).length} exercises not complete.`} yes="Finish"
               onYes={async () => { await finishSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
       )}
+
+      {sheet === 'change' && <ChangeWorkoutSheet session={session} onClose={() => setSheet(null)} />}
 
       {sheet === 'delete' && (
         <Confirm title="Delete this workout?" text={`All ${sets.length} logged sets will be deleted. This can't be undone.`} yes="Delete" danger

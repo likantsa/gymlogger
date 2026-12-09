@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createDb, startSession, logSet, editSet, deleteSet, finishSession, lastTimeSets, placeholderFor,
-  sanityWarnings, swapExercise, exportAll, importAll, nextTemplateId, getActiveSession, saveActivity,
+  sanityWarnings, swapExercise, switchSession, exportAll, importAll, nextTemplateId, getActiveSession, saveActivity,
 } from '../src/db.js';
 import { rankSubstitutes } from '../src/substitute.js';
 import { EXERCISES } from '../src/seed/exercises.js';
@@ -85,6 +85,17 @@ describe('set logging', () => {
     await logSet({ sessionId: b, slotId: 'fb1-1', exerciseId: 'box-squat-db', weight: 30, reps: 10 }, d);
     expect(await finishSession(b, d)).toBe('finished');
     expect(await nextTemplateId(d)).toBe('fb2');
+  });
+
+  it('switching a started workout keeps the date, starts the new one and removes the old sets', async () => {
+    const a = await startSession('fb1', '2026-12-09', d);
+    await logSet({ sessionId: a, slotId: 'fb1-1', exerciseId: 'box-squat-db', weight: 30, reps: 10 }, d);
+    const b = await switchSession(a, 'fb2', d);
+    const s = await d.sessions.get(b);
+    expect([s.templateId, s.date, s.status]).toEqual(['fb2', '2026-12-09', 'active']);
+    expect(await d.sessions.get(a)).toBeUndefined();
+    expect(await d.sets.where('sessionId').equals(a).count()).toBe(0);
+    expect(await d.sessions.count()).toBe(1);
   });
 
   it('sanity warnings', () => {

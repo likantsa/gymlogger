@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import { db, isoDate, parseDate, weekStart, addDays, isoWeek, getActiveSession, nextTemplateId, startSession, saveActivity } from '../db.js';
 import { useLive, useSwipe, go } from '../hooks.js';
 import { Sheet, Stepper, Confirm } from '../ui.jsx';
+import { ChangeWorkoutSheet } from './ChangeWorkoutSheet.jsx';
 
 const DAY = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const fmtDur = (m) => (!m ? '' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`);
@@ -10,6 +11,7 @@ export function Week() {
   const [offset, setOffset] = useState(0);
   const [day, setDay] = useState(null);          // iso date of open day sheet
   const [activity, setActivity] = useState(null); // {date} or existing activity row
+  const [change, setChange] = useState(false);
 
   const start = addDays(weekStart(), offset * 7);
   const end = addDays(start, 6);
@@ -63,6 +65,9 @@ export function Week() {
             <div class="hero-title">Continue {active.templateName}</div>
             <div class="muted small">Started {parseDate(active.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</div>
           </button>
+        ) : null}
+        {active ? (
+          <button class="btn btn-ghost btn-block" style="margin:-8px 0 10px" onClick={() => setChange(true)}>Wrong workout? Change or cancel</button>
         ) : offset === 0 && nextT && (
           <button class="hero" onClick={() => begin(nextT.id, today)}>
             <div class="hero-kicker">Next up</div>
@@ -121,6 +126,7 @@ export function Week() {
         </Sheet>
       )}
 
+      {change && active && <ChangeWorkoutSheet session={active} onClose={() => setChange(false)} />}
       {activity && <ActivitySheet initial={activity} types={data.typeList} onClose={() => setActivity(null)} />}
     </div>
   );
