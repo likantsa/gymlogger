@@ -1,0 +1,128 @@
+import { useState, useEffect } from 'preact/hooks';
+import { db, exportAll, importAll, validateBackup, swapExercise, uid } from '../db.js';
+import { useLive, go } from '../hooks.js';
+import { Sheet, repRange } from '../ui.jsx';
+import { SwapSheet } from './SwapSheet.jsx';
+
+export function Settings() {
+  const data = useLive(async () => ({
+    templates: await db.templates.orderBy('order').toArray(),
+    exercises: Object.fromEntries((await db.exercises.toArray()).map((e) => [e.id, e])),
+    types: await db.activityTypes.orderBy('order').toArray(),
+    lastExport: (await db.meta.get('lastExport'))?.value,
+  }), []);
+  const [swap, setSwap] = useState(null);
+  const [pending, setPending] = useState(null); // parsed backup awaiting confirmation
+  const [msg, setMsg] = useState('');
+  const [persisted, setPersisted] = useState(null);
+  const [newType, setNewType] = useState('');
+
+  useEffect(() => { navigator.storage?.persisted?.().then(setPersisted); }, []);
+  if (!data) return null;
+
+  async function doExport() {
+    const backup = await exportAll();
+    const name = `gymlog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const file = new File([JSON.stringify(backup, null, 1)], name, { type: 'application/json' });
+    try {
+      if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: name });
+      else {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(file); a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      }
+      await db.meta.put({ key: 'lastExport', value: Date.now() });
+      setMsg(`Exported ${backup.data.sets.length} sets, ${backup.data.sessions.length} workouts, ${backup.data.activities.length} activities.`);
+    } catch (e) {
+      if (e.name !== 'AbortError') setMsg('Export failed: ' + e.message);
+    }
+  }
+
+  async function pickFile(e) {
+    const f = e.currentTarget.files[0];
+    e.currentTarget.value = '';
+    if (!f) return;
+    try {
+      const obj = JSON.parse(await f.text());
+      const counts = validateBackup(obj);
+      setPending({ obj, counts });
+    } catch (err) { setMsg('Import failed: ' + err.message); }
+  }
+
+  const daysSince = data.lastExport ? Math.floor((Date.now() - data.lastExport) / 86400000) : null;
+
+  return (
+    <div class="page">
+      <header class="topbar">
+        <button class="icon-btn" onClick={() => go('#/')} aria-label="Back">‹</button>
+        <div class="topbar-title"><div>Settings</div></div>
+        <span style="width:44px" />
+      </header>
+      <main class="pad">
+        <h3>Backup</h3>
+        <p class="muted small">
+          Your data lives only on this phone. {daysSince === null ? 'Never exported yet.' : `Last export ${daysSince === 0 ? 'today' : daysSince + ' days ago'}.`}
+          {' '}Save the file to iCloud Drive / Files.
+        </p>
+        <div class="row-btns">
+          <button class="btn btn-primary" onClick={doExport}>Export JSON</button>
+          <label class="btn">Import JSON<input type="file" accept="application/json,.json" onChange={pickFile} hidden /></label>
+        </div>
+        {msg && <p class="small">{msg}</p>}
+        {persisted === false && <p class="muted small">Tip: open the app from the home screen icon so iOS keeps its storage.</p>}
+
+        <h3>Workouts</h3>
+        <p class="muted small">Tap an exercise to swap it permanently. Past workouts keep what you actually did.</p>
+        {data.templates.map((t) => (
+          <div class="card">
+            <div class="card-title">{t.name}</div>
+            {t.items.map((it) => (
+              <button class="list-item" onClick={() => setSwap({ templateId: t.id, item: it })}>
+                <div class="li-title">{data.exercises[it.exerciseId]?.name}</div>
+                <div class="li-sub">{it.section ? it.section + ' · ' : ''}{it.sets} × {repRange(it)} · rest {it.rest}s</div>
+              </button>
+            ))}
+          </div>
+        ))}
+
+        <h3>Activity types</h3>
+        {data.types.map((t) => (
+          <div class="type-row">
+            <input class="text-input" value={t.name} onChange={(e) => e.currentTarget.value.trim() && db.activityTypes.update(t.id, { name: e.currentTarget.value.trim() })} />
+            <button class="btn btn-small" onClick={() => db.activityTypes.update(t.id, { hidden: !t.hidden })}>{t.hidden ? 'Show' : 'Hide'}</button>
+          </div>
+        ))}
+        <div class="type-row">
+          <input class="text-input" placeholder="New activity" value={newType} onInput={(e) => setNewType(e.currentTarget.value)} />
+          <button class="btn btn-small btn-primary" disabled={!newType.trim()} onClick={async () => {
+            await db.activityTypes.add({ id: 'act-' + uid(), name: newType.trim(), order: data.types.length, hidden: false });
+            setNewType('');
+          }}>Add</button>
+        </div>
+        <p class="muted small" style="margin-top:24px">Gym logger · prototype v0.1</p>
+      </main>
+
+      {swap && (
+        <SwapSheet
+          currentId={swap.item.exerciseId} plannedId={null} exercises={data.exercises} mode="template"
+          onPick={(id) => swapExercise({ templateId: swap.templateId, slotId: swap.item.slotId, newExerciseId: id, permanent: true })}
+          onClose={() => setSwap(null)}
+        />
+      )}
+
+      {pending && (
+        <Sheet title="Import backup?" onClose={() => setPending(null)}>
+          <p>The file has {pending.counts.sets} sets, {pending.counts.sessions} workouts and {pending.counts.activities} activities.</p>
+          <p class="muted small">It's merged into what's on this phone. Nothing is deleted, and entries that already exist are updated, not duplicated.</p>
+          <div class="row-btns">
+            <button class="btn" onClick={() => setPending(null)}>Cancel</button>
+            <button class="btn btn-primary" onClick={async () => {
+              try { await importAll(pending.obj); setMsg('Import done.'); } catch (e) { setMsg('Import failed: ' + e.message); }
+              setPending(null);
+            }}>Import</button>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  );
+}

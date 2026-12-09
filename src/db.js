@@ -1,0 +1,256 @@
+import Dexie from 'dexie';
+import { EXERCISES } from './seed/exercises.js';
+import { TEMPLATES, PROGRAM, ACTIVITY_TYPES } from './seed/program.js';
+
+// ---------------------------------------------------------------------------
+// Schema. NEVER edit an existing version block: add a new db.version(n+1)
+// with an .upgrade() so data on the phone is migrated, not wiped.
+// ---------------------------------------------------------------------------
+export const SCHEMA_VERSION = 1;
+
+export function createDb(name = 'gymlog') {
+  const db = new Dexie(name);
+  db.version(1).stores({
+    exercises: 'id, name',
+    templates: 'id, order',
+    programs: 'id',
+    sessions: 'id, date, status, startedAt',
+    sets: 'id, sessionId, exerciseId, [exerciseId+loggedAt], loggedAt',
+    activityTypes: 'id, order',
+    activities: 'id, date',
+    meta: 'key',
+  });
+  db.on('populate', (tx) => {
+    tx.table('exercises').bulkAdd(EXERCISES.map((e) => ({ ...e, custom: false })));
+    tx.table('templates').bulkAdd(structuredClone(TEMPLATES));
+    tx.table('programs').add(structuredClone(PROGRAM));
+    tx.table('activityTypes').bulkAdd(ACTIVITY_TYPES);
+  });
+  return db;
+}
+
+export const db = createDb();
+
+export const uid = () =>
+  (globalThis.crypto?.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+
+// ---------------------------------------------------------------------------
+// Dates (local time, Monday-first weeks)
+// ---------------------------------------------------------------------------
+export function isoDate(d = new Date()) {
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+export function parseDate(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+export function weekStart(d = new Date()) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+export function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+export function isoWeek(d) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const day = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - day);
+  const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  return Math.ceil(((t - y0) / 86400000 + 1) / 7);
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+export async function getActiveSession(d = db) {
+  return d.sessions.where('status').equals('active').first();
+}
+
+export async function nextTemplateId(d = db, programId = 'main') {
+  const program = await d.programs.get(programId);
+  const ids = program.templateIds;
+  const last = await d.sessions.orderBy('startedAt').reverse().filter((s) => ids.includes(s.templateId)).first();
+  if (!last) return ids[0];
+  return ids[(ids.indexOf(last.templateId) + 1) % ids.length];
+}
+
+/** Start a session from a template. Copies the exercise list so later template edits never change history. */
+export async function startSession(templateId, date = isoDate(), d = db) {
+  return d.transaction('rw', d.sessions, d.templates, async () => {
+    const existing = await d.sessions.where('status').equals('active').first();
+    if (existing) return existing.id;
+    const t = await d.templates.get(templateId);
+    const id = uid();
+    await d.sessions.add({
+      id, programId: 'main', templateId, templateName: t.name, date,
+      startedAt: Date.now(), finishedAt: null, status: 'active', currentIndex: 0,
+      items: t.items.map((it) => ({ ...it, plannedExerciseId: it.exerciseId })),
+    });
+    return id;
+  });
+}
+
+export async function finishSession(id, d = db) {
+  return d.transaction('rw', d.sessions, d.sets, async () => {
+    const n = await d.sets.where('sessionId').equals(id).count();
+    if (n === 0) { await d.sessions.delete(id); return 'discarded'; }
+    await d.sessions.update(id, { status: 'finished', finishedAt: Date.now() });
+    return 'finished';
+  });
+}
+
+export async function reopenSession(id, d = db) {
+  return d.transaction('rw', d.sessions, async () => {
+    const active = await d.sessions.where('status').equals('active').first();
+    if (active && active.id !== id) throw new Error('Another workout is in progress.');
+    await d.sessions.update(id, { status: 'active', finishedAt: null });
+  });
+}
+
+export async function deleteSession(id, d = db) {
+  return d.transaction('rw', d.sessions, d.sets, async () => {
+    await d.sets.where('sessionId').equals(id).delete();
+    await d.sessions.delete(id);
+  });
+}
+
+export async function setCurrentIndex(id, i, d = db) { await d.sessions.update(id, { currentIndex: i }); }
+
+// ---------------------------------------------------------------------------
+// Sets: saved one by one, the moment they're confirmed.
+// ---------------------------------------------------------------------------
+export function sessionSets(sessionId, d = db) {
+  return d.sets.where('sessionId').equals(sessionId).sortBy('loggedAt');
+}
+
+/** Save one confirmed set. Returns the saved row. */
+export async function logSet({ sessionId, slotId, exerciseId, weight, reps, type = 'working', note = '' }, d = db) {
+  if (!Number.isFinite(weight) || !Number.isFinite(reps)) throw new Error('Weight and reps must be numbers');
+  return d.transaction('rw', d.sets, d.sessions, async () => {
+    const session = await d.sessions.get(sessionId);
+    if (!session) throw new Error('Session not found');
+    const existing = await d.sets.where('sessionId').equals(sessionId)
+      .filter((x) => x.slotId === slotId && x.exerciseId === exerciseId).count();
+    const row = {
+      id: uid(), sessionId, slotId, exerciseId, setNumber: existing + 1,
+      weight, unit: 'kg', reps, type, rir: null, note,
+      loggedAt: Date.now(), editedAt: null,
+    };
+    await d.sets.add(row);
+    return row;
+  });
+}
+
+export async function editSet(id, { weight, reps }, d = db) {
+  if (!Number.isFinite(weight) || !Number.isFinite(reps)) throw new Error('Weight and reps must be numbers');
+  await d.sets.update(id, { weight, reps, editedAt: Date.now() });
+}
+
+/** Delete a set and renumber the remaining sets of the same exercise in that session. */
+export async function deleteSet(id, d = db) {
+  return d.transaction('rw', d.sets, async () => {
+    const row = await d.sets.get(id);
+    if (!row) return;
+    await d.sets.delete(id);
+    const rest = (await d.sets.where('sessionId').equals(row.sessionId)
+      .filter((x) => x.slotId === row.slotId && x.exerciseId === row.exerciseId).toArray())
+      .sort((a, b) => a.setNumber - b.setNumber);
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i].setNumber !== i + 1) await d.sets.update(rest[i].id, { setNumber: i + 1 });
+    }
+  });
+}
+
+/** Sets from the most recent OTHER session in which this exercise was done. */
+export async function lastTimeSets(exerciseId, currentSessionId, d = db) {
+  const recent = await d.sets.where('[exerciseId+loggedAt]')
+    .between([exerciseId, Dexie.minKey], [exerciseId, Dexie.maxKey]).reverse()
+    .filter((x) => x.sessionId !== currentSessionId).first();
+  if (!recent) return [];
+  return (await d.sets.where('sessionId').equals(recent.sessionId)
+    .filter((x) => x.exerciseId === exerciseId).toArray())
+    .sort((a, b) => a.setNumber - b.setNumber);
+}
+
+/** Heaviest weight ever logged for an exercise (excluding a session). */
+export async function bestWeight(exerciseId, excludeSessionId, d = db) {
+  let best = null;
+  await d.sets.where('[exerciseId+loggedAt]').between([exerciseId, Dexie.minKey], [exerciseId, Dexie.maxKey])
+    .each((x) => { if (x.sessionId !== excludeSessionId && (best === null || x.weight > best)) best = x.weight; });
+  return best;
+}
+
+/** Placeholder values for set n: last session's set n -> this session's previous set -> last session's last set. */
+export function placeholderFor(n, lastSets, thisSets) {
+  const pick = (x) => (x ? { weight: x.weight, reps: x.reps } : null);
+  return pick(lastSets.find((x) => x.setNumber === n))
+    || pick(thisSets[thisSets.length - 1])
+    || pick(lastSets[lastSets.length - 1]);
+}
+
+/** Warnings for likely typos. Empty array = looks fine. */
+export function sanityWarnings({ weight, reps }, best) {
+  const w = [];
+  if (reps === 0) w.push('0 reps');
+  if (reps > 50) w.push('over 50 reps');
+  if (best > 0 && weight > best * 1.5) w.push(`over 50% above your best (${best} kg)`);
+  return w;
+}
+
+// ---------------------------------------------------------------------------
+// Substitution
+// ---------------------------------------------------------------------------
+export async function swapExercise({ sessionId, slotId, templateId, newExerciseId, permanent }, d = db) {
+  return d.transaction('rw', d.sessions, d.templates, async () => {
+    if (sessionId) {
+      const s = await d.sessions.get(sessionId);
+      const items = s.items.map((it) => (it.slotId === slotId ? { ...it, exerciseId: newExerciseId } : it));
+      await d.sessions.update(sessionId, { items });
+      templateId = templateId || s.templateId;
+    }
+    if (permanent && templateId) {
+      const t = await d.templates.get(templateId);
+      const items = t.items.map((it) => (it.slotId === slotId ? { ...it, exerciseId: newExerciseId } : it));
+      await d.templates.update(templateId, { items });
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Activities
+// ---------------------------------------------------------------------------
+export async function saveActivity({ id, typeId, date, durationMin }, d = db) {
+  const row = { id: id || uid(), typeId, date, durationMin: durationMin || null, createdAt: Date.now() };
+  await d.activities.put(row);
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// Backup
+// ---------------------------------------------------------------------------
+const TABLES = ['exercises', 'templates', 'programs', 'sessions', 'sets', 'activityTypes', 'activities', 'meta'];
+
+export async function exportAll(d = db) {
+  const data = {};
+  for (const t of TABLES) data[t] = await d.table(t).toArray();
+  return { app: 'gymlog', schemaVersion: SCHEMA_VERSION, exportedAt: new Date().toISOString(), data };
+}
+
+export function validateBackup(obj) {
+  if (!obj || obj.app !== 'gymlog' || typeof obj.data !== 'object') throw new Error('This is not a gym logger backup file.');
+  if (obj.schemaVersion > SCHEMA_VERSION) throw new Error('Backup is from a newer app version. Update the app first.');
+  const counts = {};
+  for (const t of TABLES) {
+    if (obj.data[t] && !Array.isArray(obj.data[t])) throw new Error(`Backup table "${t}" is damaged.`);
+    counts[t] = obj.data[t]?.length || 0;
+  }
+  return counts;
+}
+
+/** Merge a backup into the database. Rows are matched by id, so importing twice never duplicates. */
+export async function importAll(obj, d = db) {
+  validateBackup(obj);
+  // Future schema versions: transform obj.data here before writing.
+  await d.transaction('rw', TABLES.map((t) => d.table(t)), async () => {
+    for (const t of TABLES) if (obj.data[t]?.length) await d.table(t).bulkPut(obj.data[t]);
+    // Only one workout may be in progress: keep the newest, mark older ones finished.
+    const active = (await d.sessions.where('status').equals('active').toArray()).sort((a, b) => b.startedAt - a.startedAt);
+    for (const s of active.slice(1)) await d.sessions.update(s.id, { status: 'finished', finishedAt: s.finishedAt || Date.now() });
+  });
+}

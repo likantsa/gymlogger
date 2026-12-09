@@ -1,0 +1,327 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  db, logSet, editSet, deleteSet, finishSession, deleteSession, reopenSession, setCurrentIndex,
+  lastTimeSets, bestWeight, placeholderFor, sanityWarnings, swapExercise, parseDate,
+} from '../db.js';
+import { useLive, useWakeLock, useTick, useSwipe, go } from '../hooks.js';
+import { Sheet, Stepper, Confirm, fmt, parseNum, weightLabel, repRange } from '../ui.jsx';
+import { SwapSheet } from './SwapSheet.jsx';
+
+// ---------- rest timer (persisted so it survives a reload) ----------
+const REST_KEY = 'gymlog.rest';
+const loadRest = () => { try { return JSON.parse(localStorage.getItem(REST_KEY)); } catch { return null; } };
+const saveRest = (r) => (r ? localStorage.setItem(REST_KEY, JSON.stringify(r)) : localStorage.removeItem(REST_KEY));
+
+let audioCtx = null;
+function unlockAudio() {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+}
+function beep() {
+  try {
+    if (!audioCtx) return;
+    [0, 0.3].forEach((t) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(0.3, audioCtx.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + t + 0.2);
+      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.22);
+    });
+  } catch {}
+  navigator.vibrate?.([200, 100, 200]);
+}
+
+const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+export function Workout({ sessionId }) {
+  const session = useLive(() => db.sessions.get(sessionId), [sessionId]);
+  const sets = useLive(() => db.sets.where('sessionId').equals(sessionId).sortBy('loggedAt'), [sessionId]);
+  const exercises = useLive(async () => Object.fromEntries((await db.exercises.toArray()).map((e) => [e.id, e])), []);
+
+  const [weight, setWeight] = useState('');
+  const [reps, setReps] = useState('');
+  const [warn, setWarn] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [rest, setRest] = useState(loadRest);
+  const [sheet, setSheet] = useState(null); // 'list' | 'swap' | 'finish' | 'delete' | {edit: set}
+  const [extra, setExtra] = useState(false);
+  const [last, setLast] = useState({ sets: [], best: null, key: '' });
+  const saving = useRef(false);
+
+  const active = session?.status === 'active';
+  useWakeLock(active);
+  useTick(!!rest);
+
+  const idx = session ? Math.min(session.currentIndex || 0, session.items.length - 1) : 0;
+  const item = session?.items[idx];
+  const ex = item && exercises?.[item.exerciseId];
+
+  // Reset inputs when moving to another exercise.
+  useEffect(() => { setWeight(''); setReps(''); setWarn(null); setExtra(false); }, [idx, item?.exerciseId]);
+
+  // Load "last time" for the current exercise.
+  useEffect(() => {
+    if (!item) return;
+    let off = false;
+    const key = item.exerciseId;
+    Promise.all([lastTimeSets(key, sessionId), bestWeight(key, sessionId)]).then(([s, b]) => {
+      if (!off) setLast({ sets: s, best: b, key });
+    });
+    return () => { off = true; };
+  }, [item?.exerciseId, sessionId]);
+
+  // Rest timer finished?
+  const restLeft = rest ? Math.ceil((rest.endsAt - Date.now()) / 1000) : 0;
+  useEffect(() => {
+    if (rest && restLeft <= 0 && !rest.done) {
+      beep();
+      const r = { ...rest, done: true };
+      setRest(r); saveRest(r);
+      setTimeout(() => { setRest((cur) => (cur && cur.endsAt === r.endsAt ? null : cur)); saveRest(null); }, 4000);
+    }
+  }, [restLeft]);
+
+  const swipe = useSwipe(() => move(1), () => move(-1));
+
+  if (!session || !sets || !exercises) return <div class="page"><p class="muted pad">Loading…</p></div>;
+  if (!item) return <div class="page"><p class="pad">This workout has no exercises.</p></div>;
+
+  const lastSets = last.key === item.exerciseId ? last.sets : [];
+  const slotSets = sets.filter((x) => x.slotId === item.slotId);
+  const exSets = slotSets.filter((x) => x.exerciseId === item.exerciseId);
+  const nextNo = exSets.length + 1;
+  const ph = placeholderFor(nextNo, lastSets, exSets);
+  const isBW = ex.load === 'bodyweight';
+  const phWeight = ph ? ph.weight : (isBW ? 0 : null);
+  const phReps = ph ? ph.reps : null;
+  const done = slotSets.length >= item.sets;
+  const showEntry = !done || extra;
+  const repsUnit = ex.repsPer ? `reps per ${ex.repsPer}` : 'reps';
+
+  function move(d) {
+    const n = Math.max(0, Math.min(session.items.length - 1, idx + d));
+    if (n !== idx) setCurrentIndex(sessionId, n);
+  }
+
+  function startRest(seconds) {
+    if (!seconds) return;
+    const r = { endsAt: Date.now() + seconds * 1000, total: seconds };
+    setRest(r); saveRest(r);
+  }
+
+  async function confirm() {
+    if (saving.current) return; // no double-saves from a double tap
+    unlockAudio();
+    const w = weight !== '' ? parseNum(weight) : phWeight;
+    const r = reps !== '' ? parseNum(reps) : phReps;
+    if (!Number.isFinite(w) || !Number.isFinite(r) || !Number.isInteger(r) || r < 0) {
+      setWarn(['Enter weight and reps first']);
+      return;
+    }
+    const w8 = sanityWarnings({ weight: w, reps: r }, last.best);
+    if (w8.length && !warn?.confirm) { setWarn(Object.assign(w8, { confirm: true })); return; }
+    saving.current = true;
+    try {
+      const row = await logSet({ sessionId, slotId: item.slotId, exerciseId: item.exerciseId, weight: w, reps: r });
+      navigator.vibrate?.(30);
+      setWeight(''); setReps(''); setWarn(null); setExtra(false);
+      setToast({ text: `Set ${slotSets.length + 1} saved: ${weightLabel(ex, w)} × ${r}`, id: row.id, at: Date.now() });
+      setTimeout(() => setToast((t) => (t && t.id === row.id ? null : t)), 5000);
+
+      // Supersets: go straight to the partner exercise, rest after the last one.
+      if (item.superset) {
+        const group = session.items.map((it, i) => (it.superset === item.superset ? i : -1)).filter((i) => i >= 0);
+        const pos = group.indexOf(idx);
+        if (pos < group.length - 1) { await setCurrentIndex(sessionId, group[pos + 1]); return; }
+        startRest(item.rest);
+        const first = session.items[group[0]];
+        const firstDone = sets.filter((x) => x.slotId === first.slotId).length;
+        if (firstDone < first.sets) await setCurrentIndex(sessionId, group[0]);
+        return;
+      }
+      startRest(item.rest);
+    } catch (e) {
+      setWarn(['Could not save: ' + e.message]);
+    } finally {
+      saving.current = false;
+    }
+  }
+
+  async function undo() {
+    if (!toast) return;
+    await deleteSet(toast.id);
+    setToast(null); setRest(null); saveRest(null);
+  }
+
+  const lastFor = (n) => lastSets.find((x) => x.setNumber === n);
+  const rows = Math.max(item.sets, slotSets.length);
+  const dateStr = parseDate(session.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+
+  return (
+    <div class="page workout">
+      <header class="topbar">
+        <button class="icon-btn" onClick={() => go('#/')} aria-label="Back to week">‹</button>
+        <div class="topbar-title">
+          <div>{session.templateName}</div>
+          <div class="muted small">{active ? 'In progress' : 'Done'} · {dateStr}</div>
+        </div>
+        {active
+          ? <button class="btn btn-small btn-primary" onClick={() => setSheet('finish')}>Finish</button>
+          : <span class="done-badge">✓</span>}
+      </header>
+
+      <main class="ex-area" {...swipe}>
+        {item.section && <div class="section-label">{item.section}{item.superset ? ` ${item.superset}${session.items.filter((x) => x.superset === item.superset).indexOf(item) + 1}` : ''}</div>}
+        <div class="ex-head">
+          <h1 class="ex-name">{ex.name}</h1>
+          <button class="btn btn-small" onClick={() => setSheet('swap')}>⇄ Swap</button>
+        </div>
+        <div class="muted ex-meta">
+          {item.sets} sets · {repRange(item)} · rest {item.rest}s
+          {item.exerciseId !== item.plannedExerciseId && <div class="small">Replaces {exercises[item.plannedExerciseId]?.name}</div>}
+        </div>
+
+        <div class="set-table">
+          <div class="set-row set-head"><span>Set</span><span>Today</span><span>Last time</span></div>
+          {Array.from({ length: rows }, (_, i) => {
+            const s = slotSets[i];
+            const sx = s ? exercises[s.exerciseId] : ex;
+            const l = lastFor(i + 1);
+            const isNext = !s && i === slotSets.length && showEntry;
+            return (
+              <button
+                class={'set-row' + (s ? ' set-done' : '') + (isNext ? ' set-next' : '')}
+                disabled={!s}
+                onClick={() => s && setSheet({ edit: s })}
+              >
+                <span class="set-no">{i + 1}</span>
+                <span>{s ? <>{weightLabel(sx, s.weight)} × {s.reps}{s.exerciseId !== item.exerciseId && <span class="small muted"> ({sx.name})</span>}</> : <span class="muted">–</span>}</span>
+                <span class="muted">{l ? `${weightLabel(ex, l.weight)} × ${l.reps}` : ''}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {showEntry ? (
+          <div class="entry">
+            <div class="entry-title">Set {slotSets.length + 1}{slotSets.length >= item.sets ? ' (extra)' : ` of ${item.sets}`}</div>
+            <Stepper
+              value={weight} placeholder={phWeight} onChange={(v) => { setWeight(v); setWarn(null); }}
+              step={ex.step || 2.5} min={isBW ? null : 0}
+              label={isBW ? 'kg added' : 'kg'} sub={ex.weightNote}
+            />
+            <Stepper
+              value={reps} placeholder={phReps} onChange={(v) => { setReps(v.replace(/[^0-9]/g, '')); setWarn(null); }}
+              step={1} decimals={false} label={repsUnit}
+            />
+            {warn && <div class={'warn' + (warn.confirm ? '' : ' warn-err')}>{warn.join(', ')}{warn.confirm ? ' — tap again to save anyway' : ''}</div>}
+            <button class="btn btn-primary btn-log" onClick={confirm}>
+              ✓ {warn?.confirm ? 'Save anyway' : 'Log set'}
+            </button>
+          </div>
+        ) : (
+          <div class="entry entry-done">
+            <div class="entry-title">All {item.sets} sets done 💪</div>
+            {idx < session.items.length - 1
+              ? <button class="btn btn-primary btn-log" onClick={() => move(1)}>Next: {exercises[session.items[idx + 1].exerciseId]?.name} ›</button>
+              : active && <button class="btn btn-primary btn-log" onClick={() => setSheet('finish')}>Finish workout</button>}
+            <button class="btn btn-ghost" onClick={() => setExtra(true)}>+ Extra set</button>
+          </div>
+        )}
+      </main>
+
+      {toast && (
+        <div class="toast">
+          <span>{toast.text}</span>
+          <button class="btn btn-small" onClick={undo}>Undo</button>
+        </div>
+      )}
+
+      {rest && (
+        <div class={'rest' + (rest.done ? ' rest-done' : '')}>
+          <span class="rest-time">{rest.done ? 'Rest over' : `Rest ${mmss(Math.max(0, restLeft))}`}</span>
+          {!rest.done && <button class="btn btn-small" onClick={() => { const r = { ...rest, endsAt: rest.endsAt + 30000 }; setRest(r); saveRest(r); }}>+30s</button>}
+          <button class="btn btn-small" onClick={() => { setRest(null); saveRest(null); }}>{rest.done ? 'OK' : 'Skip'}</button>
+        </div>
+      )}
+
+      <nav class="ex-nav">
+        <button class="btn" disabled={idx === 0} onClick={() => move(-1)}>‹ Prev</button>
+        <button class="btn" onClick={() => setSheet('list')}>{idx + 1} / {session.items.length}</button>
+        <button class="btn" disabled={idx === session.items.length - 1} onClick={() => move(1)}>Next ›</button>
+      </nav>
+
+      {sheet === 'list' && (
+        <Sheet title={session.templateName} onClose={() => setSheet(null)}>
+          {session.items.map((it, i) => {
+            const n = sets.filter((x) => x.slotId === it.slotId).length;
+            return (
+              <button class={'list-item' + (i === idx ? ' li-current' : '')} onClick={() => { setCurrentIndex(sessionId, i); setSheet(null); }}>
+                <div class="li-title">{n >= it.sets ? '✓ ' : ''}{exercises[it.exerciseId]?.name}</div>
+                <div class="li-sub">{it.section ? it.section + ' · ' : ''}{n}/{it.sets} sets · {repRange(it)}</div>
+              </button>
+            );
+          })}
+          {!active && <button class="btn btn-block" onClick={async () => { try { await reopenSession(sessionId); setSheet(null); } catch (e) { alert(e.message); } }}>Reopen workout</button>}
+          <button class="btn btn-ghost btn-block danger-text" onClick={() => setSheet('delete')}>Delete this workout…</button>
+        </Sheet>
+      )}
+
+      {sheet === 'swap' && (
+        <SwapSheet
+          currentId={item.exerciseId} plannedId={item.plannedExerciseId} exercises={exercises} mode="session"
+          onPick={(id, permanent) => swapExercise({ sessionId, slotId: item.slotId, newExerciseId: id, permanent })}
+          onClose={() => setSheet(null)}
+        />
+      )}
+
+      {sheet === 'finish' && (
+        sets.length === 0
+          ? <Confirm title="Discard workout?" text="No sets logged, so nothing will be saved." yes="Discard" danger
+              onYes={async () => { await finishSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
+          : <Confirm title="Finish workout?" text={`${sets.length} sets logged. ${session.items.filter((it) => sets.filter((x) => x.slotId === it.slotId).length < it.sets).length} exercises not complete.`} yes="Finish"
+              onYes={async () => { await finishSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
+      )}
+
+      {sheet === 'delete' && (
+        <Confirm title="Delete this workout?" text={`All ${sets.length} logged sets will be deleted. This can't be undone.`} yes="Delete" danger
+          onYes={async () => { await deleteSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
+      )}
+
+      {sheet?.edit && <EditSetSheet set={sheet.edit} ex={exercises[sheet.edit.exerciseId]} onClose={() => setSheet(null)} />}
+    </div>
+  );
+}
+
+function EditSetSheet({ set, ex, onClose }) {
+  const [w, setW] = useState(fmt(set.weight));
+  const [r, setR] = useState(String(set.reps));
+  const [askDelete, setAskDelete] = useState(false);
+  const [err, setErr] = useState('');
+  const save = async () => {
+    const wn = parseNum(w), rn = parseNum(r);
+    if (!Number.isFinite(wn) || !Number.isInteger(rn) || rn < 0) { setErr('Enter a valid weight and reps'); return; }
+    await editSet(set.id, { weight: wn, reps: rn });
+    onClose();
+  };
+  return (
+    <Sheet title={`Edit set ${set.setNumber} · ${ex.name}`} onClose={onClose}>
+      <Stepper value={w} placeholder={null} onChange={setW} step={ex.step || 2.5} min={ex.load === 'bodyweight' ? null : 0} label={ex.load === 'bodyweight' ? 'kg added' : 'kg'} sub={ex.weightNote} />
+      <Stepper value={r} placeholder={null} onChange={(v) => setR(v.replace(/[^0-9]/g, ''))} step={1} decimals={false} label={ex.repsPer ? `reps per ${ex.repsPer}` : 'reps'} />
+      {err && <div class="warn warn-err">{err}</div>}
+      {!askDelete ? (
+        <div class="row-btns">
+          <button class="btn btn-danger-outline" onClick={() => setAskDelete(true)}>Delete</button>
+          <button class="btn btn-primary" onClick={save}>Save changes</button>
+        </div>
+      ) : (
+        <div>
+          <p>Delete this set? This can't be undone.</p>
+          <div class="row-btns">
+            <button class="btn" onClick={() => setAskDelete(false)}>Keep</button>
+            <button class="btn btn-danger" onClick={async () => { await deleteSet(set.id); onClose(); }}>Delete set</button>
+          </div>
+        </div>
+      )}
+    </Sheet>
+  );
+}
