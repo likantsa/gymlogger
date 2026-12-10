@@ -222,6 +222,64 @@ export async function swapExercise({ sessionId, slotId, templateId, newExerciseI
   });
 }
 
+/**
+ * What this slot looked like the last time this workout was done, if a DIFFERENT exercise
+ * was used there than the one in the slot now (e.g. a one-off swap). Returns
+ * { exerciseId, sets } or null. Histories stay separate: this is only a hint.
+ */
+export async function lastSlotSwap(session, slotId, d = db) {
+  const item = session.items.find((x) => x.slotId === slotId);
+  if (!item) return null;
+  const prev = await d.sessions.orderBy('startedAt').reverse()
+    .filter((s) => s.id !== session.id && s.templateId === session.templateId && s.startedAt < session.startedAt)
+    .first();
+  if (!prev) return null;
+  const pItem = prev.items.find((x) => x.slotId === slotId);
+  if (!pItem || pItem.exerciseId === item.exerciseId) return null;
+  const sets = (await d.sets.where('sessionId').equals(prev.id)
+    .filter((x) => x.slotId === slotId && x.exerciseId === pItem.exerciseId).toArray())
+    .sort((a, b) => a.setNumber - b.setNumber);
+  if (!sets.length) return null;
+  return { exerciseId: pItem.exerciseId, sets, date: prev.date };
+}
+
+// ---------------------------------------------------------------------------
+// Adding / removing exercises
+// ---------------------------------------------------------------------------
+const newSlot = ({ exerciseId, sets, repMin, repMax, rest }) => ({
+  slotId: 'x-' + uid(), exerciseId, sets, repMin, repMax, rest, section: null, superset: null,
+});
+
+/** Add an exercise to the end of a running workout; optionally to its template too. Returns the new index. */
+export async function addExerciseToSession({ sessionId, alsoTemplate, ...cfg }, d = db) {
+  return d.transaction('rw', d.sessions, d.templates, async () => {
+    const s = await d.sessions.get(sessionId);
+    const slot = newSlot(cfg);
+    const items = [...s.items, { ...slot, plannedExerciseId: slot.exerciseId, added: true }];
+    await d.sessions.update(sessionId, { items });
+    if (alsoTemplate && s.templateId) {
+      const t = await d.templates.get(s.templateId);
+      if (t) await d.templates.update(t.id, { items: [...t.items, slot] });
+    }
+    return items.length - 1;
+  });
+}
+
+export async function addExerciseToTemplate(templateId, cfg, d = db) {
+  return d.transaction('rw', d.templates, async () => {
+    const t = await d.templates.get(templateId);
+    await d.templates.update(templateId, { items: [...t.items, newSlot(cfg)] });
+  });
+}
+
+/** Remove an exercise from a template. Past workouts keep their own copy, so history is untouched. */
+export async function removeFromTemplate(templateId, slotId, d = db) {
+  return d.transaction('rw', d.templates, async () => {
+    const t = await d.templates.get(templateId);
+    await d.templates.update(templateId, { items: t.items.filter((x) => x.slotId !== slotId) });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Activities
 // ---------------------------------------------------------------------------

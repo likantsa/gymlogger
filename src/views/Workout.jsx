@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   db, logSet, editSet, deleteSet, finishSession, deleteSession, reopenSession, setCurrentIndex,
   lastTimeSets, bestWeight, placeholderFor, sanityWarnings, swapExercise, parseDate,
+  lastSlotSwap, addExerciseToSession,
 } from '../db.js';
 import { useLive, useWakeLock, useTick, useSwipe, go } from '../hooks.js';
 import { Sheet, Stepper, Confirm, fmt, parseNum, weightLabel, repRange } from '../ui.jsx';
 import { SwapSheet } from './SwapSheet.jsx';
 import { ChangeWorkoutSheet } from './ChangeWorkoutSheet.jsx';
+import { AddExerciseSheet } from './AddExerciseSheet.jsx';
 
 // ---------- rest timer (persisted so it survives a reload) ----------
 const REST_KEY = 'gymlog.rest';
@@ -46,6 +48,7 @@ export function Workout({ sessionId }) {
   const [sheet, setSheet] = useState(null); // 'list' | 'swap' | 'finish' | 'delete' | {edit: set}
   const [extra, setExtra] = useState(false);
   const [last, setLast] = useState({ sets: [], best: null, key: '' });
+  const [slotSwap, setSlotSwap] = useState(null);
   const saving = useRef(false);
 
   const active = session?.status === 'active';
@@ -69,6 +72,14 @@ export function Workout({ sessionId }) {
     });
     return () => { off = true; };
   }, [item?.exerciseId, sessionId]);
+
+  // Was a different exercise used in this slot last time? (shown greyed, as a hint)
+  useEffect(() => {
+    if (!session || !item) return;
+    let off = false;
+    lastSlotSwap(session, item.slotId).then((r) => { if (!off) setSlotSwap(r ? { ...r, slotId: item.slotId, forEx: item.exerciseId } : null); });
+    return () => { off = true; };
+  }, [session?.id, item?.slotId, item?.exerciseId]);
 
   // Rest timer finished?
   const restLeft = rest ? Math.ceil((rest.endsAt - Date.now()) / 1000) : 0;
@@ -172,13 +183,20 @@ export function Workout({ sessionId }) {
 
       <main class="ex-area" {...swipe}>
         {item.section && <div class="section-label">{item.section}{item.superset ? ` ${item.superset}${session.items.filter((x) => x.superset === item.superset).indexOf(item) + 1}` : ''}</div>}
+        {slotSwap && slotSwap.slotId === item.slotId && slotSwap.forEx === item.exerciseId && exercises[slotSwap.exerciseId] && (
+          <button class="swap-hint" onClick={() => swapExercise({ sessionId, slotId: item.slotId, newExerciseId: slotSwap.exerciseId, permanent: false })}>
+            <div class="swap-hint-name">Last time: {exercises[slotSwap.exerciseId].name}</div>
+            <div class="small">{slotSwap.sets.map((x) => `${weightLabel(exercises[slotSwap.exerciseId], x.weight)} × ${x.reps}`).join(' · ')} · tap to do it again</div>
+          </button>
+        )}
         <div class="ex-head">
           <h1 class="ex-name">{ex.name}</h1>
           <button class="btn btn-small" onClick={() => setSheet('swap')}>⇄ Swap</button>
         </div>
         <div class="muted ex-meta">
           {item.sets} sets · {repRange(item)} · rest {item.rest}s
-          {item.exerciseId !== item.plannedExerciseId && <div class="small">Replaces {exercises[item.plannedExerciseId]?.name}</div>}
+          {item.exerciseId !== item.plannedExerciseId && <div class="small">Replaces {exercises[item.plannedExerciseId]?.name} today</div>}
+          {item.added && <div class="small">Added to this workout</div>}
         </div>
 
         <div class="set-table">
@@ -225,7 +243,10 @@ export function Workout({ sessionId }) {
             {idx < session.items.length - 1
               ? <button class="btn btn-primary btn-log" onClick={() => move(1)}>Next: {exercises[session.items[idx + 1].exerciseId]?.name} ›</button>
               : active && <button class="btn btn-primary btn-log" onClick={() => setSheet('finish')}>Finish workout</button>}
-            <button class="btn btn-ghost" onClick={() => setExtra(true)}>+ Extra set</button>
+            <div class="row-btns">
+              <button class="btn btn-ghost" onClick={() => setExtra(true)}>+ Extra set</button>
+              {idx === session.items.length - 1 && <button class="btn btn-ghost" onClick={() => setSheet('add')}>+ Add exercise</button>}
+            </div>
           </div>
         )}
       </main>
@@ -262,6 +283,7 @@ export function Workout({ sessionId }) {
               </button>
             );
           })}
+          <button class="btn btn-block" onClick={() => setSheet('add')}>+ Add exercise</button>
           {!active && <button class="btn btn-block" onClick={async () => { try { await reopenSession(sessionId); setSheet(null); } catch (e) { alert(e.message); } }}>Reopen workout</button>}
           {active && <button class="btn btn-block" onClick={() => setSheet('change')}>Change or cancel workout…</button>}
           {!active && <button class="btn btn-ghost btn-block danger-text" onClick={() => setSheet('delete')}>Delete this workout…</button>}
@@ -282,6 +304,14 @@ export function Workout({ sessionId }) {
               onYes={async () => { await finishSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
           : <Confirm title="Finish workout?" text={`${sets.length} sets logged. ${session.items.filter((it) => sets.filter((x) => x.slotId === it.slotId).length < it.sets).length} exercises not complete.`} yes="Finish"
               onYes={async () => { await finishSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
+      )}
+
+      {sheet === 'add' && (
+        <AddExerciseSheet
+          exercises={exercises} mode="session" templateName={session.templateName}
+          onAdd={async (cfg, alsoTemplate) => { const i = await addExerciseToSession({ sessionId, alsoTemplate, ...cfg }); await setCurrentIndex(sessionId, i); }}
+          onClose={() => setSheet(null)}
+        />
       )}
 
       {sheet === 'change' && <ChangeWorkoutSheet session={session} onClose={() => setSheet(null)} />}

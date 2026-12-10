@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createDb, startSession, logSet, editSet, deleteSet, finishSession, lastTimeSets, placeholderFor,
-  sanityWarnings, swapExercise, switchSession, exportAll, importAll, nextTemplateId, getActiveSession, saveActivity,
+  sanityWarnings, swapExercise, switchSession, lastSlotSwap, addExerciseToSession, addExerciseToTemplate, removeFromTemplate, exportAll, importAll, nextTemplateId, getActiveSession, saveActivity,
 } from '../src/db.js';
 import { rankSubstitutes } from '../src/substitute.js';
 import { EXERCISES } from '../src/seed/exercises.js';
@@ -128,6 +128,39 @@ describe('substitution', () => {
     expect(noBarbell.every((x) => ['machine', 'bodyweight'].includes(x.exercise.equipment))).toBe(true);
     const pulldown = EXERCISES.find((e) => e.id === 'lat-pulldown');
     expect(rankSubstitutes(pulldown, EXERCISES)[0].exercise.pattern).toBe('vertical pull');
+  });
+});
+
+describe('one-off swaps and added exercises', () => {
+  it('next session uses the template exercise and hints the last swap with its sets', async () => {
+    const s1 = await startSession('fb1', '2026-12-01', d);
+    await swapExercise({ sessionId: s1, slotId: 'fb1-1', newExerciseId: 'hack-squat', permanent: false }, d);
+    await logSet({ sessionId: s1, slotId: 'fb1-1', exerciseId: 'hack-squat', weight: 80, reps: 10 }, d);
+    await finishSession(s1, d);
+    const s2 = await startSession('fb1', '2026-12-08', d);
+    const sess = await d.sessions.get(s2);
+    expect(sess.items[0].exerciseId).toBe('box-squat-db');
+    const hint = await lastSlotSwap(sess, 'fb1-1', d);
+    expect(hint.exerciseId).toBe('hack-squat');
+    expect(hint.sets.map((x) => x.weight)).toEqual([80]);
+    expect(await lastSlotSwap(sess, 'fb1-2', d)).toBeNull();
+    // histories stay separate
+    expect(await lastTimeSets('box-squat-db', s2, d)).toEqual([]);
+  });
+
+  it('adds exercises to a session (optionally the template) and to/from templates', async () => {
+    const sid = await startSession('fb2', '2026-12-08', d);
+    const i = await addExerciseToSession({ sessionId: sid, exerciseId: 'hammer-curl', sets: 3, repMin: 10, repMax: 12, rest: 60, alsoTemplate: false }, d);
+    expect((await d.sessions.get(sid)).items[i].exerciseId).toBe('hammer-curl');
+    expect((await d.templates.get('fb2')).items.length).toBe(6);
+    await addExerciseToSession({ sessionId: sid, exerciseId: 'crunch', sets: 2, repMin: 15, repMax: 20, rest: 60, alsoTemplate: true }, d);
+    const t = await d.templates.get('fb2');
+    expect(t.items.at(-1).exerciseId).toBe('crunch');
+    await removeFromTemplate('fb2', t.items.at(-1).slotId, d);
+    await addExerciseToTemplate('fb3', { exerciseId: 'leg-extension', sets: 3, repMin: 10, repMax: 12, rest: 60 }, d);
+    expect((await d.templates.get('fb2')).items.length).toBe(6);
+    expect((await d.templates.get('fb3')).items.at(-1).exerciseId).toBe('leg-extension');
+    expect((await d.sessions.get(sid)).items.length).toBe(8); // session keeps its own copy
   });
 });
 

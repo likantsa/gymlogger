@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'preact/hooks';
-import { db, exportAll, importAll, validateBackup, swapExercise, uid } from '../db.js';
+import { db, exportAll, importAll, validateBackup, swapExercise, uid, addExerciseToTemplate, removeFromTemplate } from '../db.js';
 import { useLive, go } from '../hooks.js';
-import { Sheet, repRange } from '../ui.jsx';
+import { Sheet, Confirm, repRange } from '../ui.jsx';
+import { AddExerciseSheet } from './AddExerciseSheet.jsx';
 import { SwapSheet } from './SwapSheet.jsx';
 
 export function Settings() {
@@ -12,6 +13,8 @@ export function Settings() {
     lastExport: (await db.meta.get('lastExport'))?.value,
   }), []);
   const [swap, setSwap] = useState(null);
+  const [add, setAdd] = useState(null);       // template
+  const [remove, setRemove] = useState(null); // {template, item}
   const [pending, setPending] = useState(null); // parsed backup awaiting confirmation
   const [msg, setMsg] = useState('');
   const [persisted, setPersisted] = useState(null);
@@ -72,16 +75,20 @@ export function Settings() {
         {persisted === false && <p class="muted small">Tip: open the app from the home screen icon so iOS keeps its storage.</p>}
 
         <h3>Workouts</h3>
-        <p class="muted small">Tap an exercise to swap it permanently. Past workouts keep what you actually did.</p>
+        <p class="muted small">Changes here apply from your next workout. Past workouts keep what you actually did.</p>
         {data.templates.map((t) => (
           <div class="card">
             <div class="card-title">{t.name}</div>
             {t.items.map((it) => (
-              <button class="list-item" onClick={() => setSwap({ templateId: t.id, item: it })}>
-                <div class="li-title">{data.exercises[it.exerciseId]?.name}</div>
-                <div class="li-sub">{it.section ? it.section + ' · ' : ''}{it.sets} × {repRange(it)} · rest {it.rest}s</div>
-              </button>
+              <div class="slot-row">
+                <button class="list-item" onClick={() => setSwap({ templateId: t.id, item: it })}>
+                  <div class="li-title">{data.exercises[it.exerciseId]?.name}</div>
+                  <div class="li-sub">{it.section ? it.section + ' · ' : ''}{it.sets} × {repRange(it)} · rest {it.rest}s · tap to swap</div>
+                </button>
+                <button class="icon-btn remove-btn" aria-label="Remove" onClick={() => setRemove({ template: t, item: it })}>✕</button>
+              </div>
             ))}
+            <button class="btn btn-block" onClick={() => setAdd(t)}>+ Add exercise</button>
           </div>
         ))}
 
@@ -108,6 +115,20 @@ export function Settings() {
           onPick={(id) => swapExercise({ templateId: swap.templateId, slotId: swap.item.slotId, newExerciseId: id, permanent: true })}
           onClose={() => setSwap(null)}
         />
+      )}
+
+      {add && (
+        <AddExerciseSheet
+          exercises={data.exercises} mode="template" templateName={add.name}
+          onAdd={(cfg) => addExerciseToTemplate(add.id, cfg)}
+          onClose={() => setAdd(null)}
+        />
+      )}
+
+      {remove && (
+        <Confirm title={`Remove ${data.exercises[remove.item.exerciseId]?.name}?`}
+          text={`It's removed from ${remove.template.name} from now on. Past workouts and their logged sets stay as they are.`}
+          yes="Remove" danger onYes={() => removeFromTemplate(remove.template.id, remove.item.slotId)} onClose={() => setRemove(null)} />
       )}
 
       {pending && (

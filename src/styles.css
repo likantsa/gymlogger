@@ -164,3 +164,15 @@ h3 { margin: 24px 0 8px; font-size: 15px; text-transform: uppercase; letter-spac
   color: var(--text); padding: 0 12px; font-size: 16px;
 }
 .update-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: var(--card2); }
+
+/* last-time swap hint: greyed like the last-time numbers */
+.swap-hint {
+  display: block; width: 100%; text-align: left; margin: 2px 0 8px; padding: 8px 10px; border-radius: 10px;
+  border: 1px dashed var(--line); background: transparent; color: var(--ph); cursor: pointer;
+}
+.swap-hint-name { font-size: 18px; font-weight: 700; }
+.search { width: 100%; }
+.slot-row { display: flex; align-items: center; gap: 4px; }
+.slot-row .list-item { flex: 1; }
+.remove-btn { font-size: 20px; color: var(--muted); margin-top: 8px; }
+.sheet-body .stepper { margin-top: 8px; }
