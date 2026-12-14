@@ -9,10 +9,28 @@ export function weightLabel(ex, w) {
   return `${fmt(w)} kg`;
 }
 
-export function repRange(item) {
-  if (item.repMin == null) return 'max reps';
-  return item.repMin === item.repMax ? `${item.repMin} reps` : `${item.repMin}–${item.repMax} reps`;
+export const isTimed = (ex) => ex?.measure === 'time';
+const perSide = (ex) => (ex?.repsPer ? ` per ${ex.repsPer}` : '');
+
+/** Target for a slot, e.g. "8–10 reps", "12–15 reps per side", "30 s per side". */
+export function repRange(item, ex) {
+  if (isTimed(ex)) return (item.seconds ? `${item.seconds} s` : 'max time') + perSide(ex);
+  if (item.repMin == null) return 'max reps' + perSide(ex);
+  return (item.repMin === item.repMax ? `${item.repMin} reps` : `${item.repMin}–${item.repMax} reps`) + perSide(ex);
 }
+
+/** "12", "12/leg", "30 s", "30 s/side" for a logged (or placeholder) set. */
+export function amountLabel(ex, s) {
+  const per = ex?.repsPer ? `/${ex.repsPer}` : '';
+  if (s.seconds !== null && s.seconds !== undefined) return `${s.seconds} s${per}`;
+  return `${s.reps}${per}`;
+}
+
+/** "40 kg × 10", "BW × 30 s/side". */
+export const setLabel = (ex, s) => `${weightLabel(ex, s.weight)} × ${amountLabel(ex, s)}`;
+
+/** Label under the reps / seconds field. */
+export const amountUnit = (ex) => (isTimed(ex) ? 'seconds' : 'reps') + perSide(ex);
 
 export function Sheet({ title, onClose, children }) {
   useEffect(() => {

@@ -10,12 +10,16 @@
 //   load        'weight'      -> you log the load you moved
 //               'bodyweight'  -> you log ADDED load (0 = bodyweight only, negative = assisted)
 //   weightNote  shown next to the weight field (e.g. total of both dumbbells)
-//   repsPer     'leg' | 'arm' | 'side' when reps are counted per side
+//   repsPer     'leg' | 'arm' | 'side' when reps (or seconds) are counted per side.
+//               The logged number is for ONE side (e.g. 12 = 12 per leg).
+//   measure     'reps' (default) | 'time': timed sets log seconds instead of reps
+//   tagNote     caveat about the tags (which muscle exactly, or where tags are approximate)
 //   step        default +/- step for the weight stepper (kg)
 //
 // Muscle names used: chest, front delts, side delts, rear delts, triceps, biceps,
-// brachialis, forearms, lats, upper back (traps/rhomboids), lower back (spinal
-// erectors), abs, obliques, hip flexors, glutes, quads, hamstrings, adductors, calves.
+// brachialis, forearms, lats, upper back (traps/rhomboids), rotator cuff, lower back
+// (spinal erectors), abs, obliques, hip flexors, glutes, quads, hamstrings, adductors,
+// calves (gastrocnemius + soleus).
 
 const DB_TOTAL = 'total of both dumbbells';
 
@@ -118,6 +122,32 @@ export const EXERCISES = [
   { id: 'dead-bug', name: 'Dead bug', pattern: 'core anti-extension', primary: ['abs'], secondary: ['obliques', 'hip flexors'], joints: ['spinal stabilisation', 'hip flexion'], equipment: 'bodyweight', unilateral: true, load: 'bodyweight', repsPer: 'side', step: 2.5 },
   { id: 'ab-wheel', name: 'Ab wheel rollout', pattern: 'core anti-extension', primary: ['abs'], secondary: ['obliques', 'lats'], joints: ['spinal stabilisation', 'shoulder flexion'], equipment: 'bodyweight', unilateral: false, load: 'bodyweight', step: 2.5 },
   { id: 'hanging-leg-raise', name: 'Hanging straight-leg raise', pattern: 'core flexion', primary: ['abs', 'hip flexors'], secondary: ['obliques', 'forearms'], joints: ['hip flexion', 'spinal flexion'], equipment: 'bodyweight', unilateral: false, load: 'bodyweight', step: 2.5 },
+
+  // ---------- Core: anti-rotation / anti-lateral flexion / timed holds ----------
+  { id: 'pallof-press', name: 'Pallof press (cable)', pattern: 'core anti-rotation', primary: ['obliques', 'abs'], secondary: ['glutes'], joints: ['spinal stabilisation (anti-rotation)'], equipment: 'cable', unilateral: true, load: 'weight', repsPer: 'side', step: 2.5, tagNote: 'Abs here mostly means the deep transversus abdominis. Glutes help keep the pelvis square.' },
+  { id: 'band-pallof-press', name: 'Pallof press (band)', pattern: 'core anti-rotation', primary: ['obliques', 'abs'], secondary: ['glutes'], joints: ['spinal stabilisation (anti-rotation)'], equipment: 'band', unilateral: true, load: 'weight', weightNote: 'band level', repsPer: 'side', step: 1, tagNote: 'Abs here mostly means the deep transversus abdominis. Glutes help keep the pelvis square.' },
+  { id: 'side-plank', name: 'Side plank', pattern: 'core anti-lateral flexion', primary: ['obliques'], secondary: ['abs', 'glutes'], joints: ['spinal stabilisation (anti-lateral flexion)', 'hip abduction (isometric)'], equipment: 'bodyweight', unilateral: true, load: 'bodyweight', repsPer: 'side', measure: 'time', step: 2.5, tagNote: 'Glutes = gluteus medius holding the hip up. Quadratus lumborum also works hard; it has no tag of its own here.' },
+  { id: 'plank', name: 'Plank', pattern: 'core anti-extension', primary: ['abs'], secondary: ['obliques', 'front delts'], joints: ['spinal stabilisation'], equipment: 'bodyweight', unilateral: false, load: 'bodyweight', measure: 'time', step: 2.5 },
+
+  // ---------- Calves (ankle plantar flexion) ----------
+  { id: 'standing-calf-raise', name: 'Standing calf raise', pattern: 'ankle plantar flexion', primary: ['calves'], secondary: [], joints: ['ankle plantar flexion'], equipment: 'machine', unilateral: false, load: 'weight', step: 5, tagNote: 'Knee straight: gastrocnemius and soleus both work.' },
+  { id: 'single-leg-calf-raise', name: 'Single-leg calf raise (dumbbell, on a step)', pattern: 'ankle plantar flexion', primary: ['calves'], secondary: [], joints: ['ankle plantar flexion'], equipment: 'dumbbell', unilateral: true, load: 'weight', weightNote: 'one dumbbell', repsPer: 'leg', step: 2, tagNote: 'Knee straight: gastrocnemius and soleus both work.' },
+  { id: 'seated-calf-raise', name: 'Seated calf raise', pattern: 'ankle plantar flexion', primary: ['calves'], secondary: [], joints: ['ankle plantar flexion'], equipment: 'machine', unilateral: false, load: 'weight', step: 5, tagNote: 'Knee bent: the gastrocnemius is slack, so the soleus does most of the work.' },
+
+  // ---------- Hip abduction ----------
+  { id: 'cable-hip-abduction', name: 'Standing cable hip abduction', pattern: 'hip abduction', primary: ['glutes'], secondary: [], joints: ['hip abduction'], equipment: 'cable', unilateral: true, load: 'weight', repsPer: 'side', step: 1.25, tagNote: 'Glutes = gluteus medius and minimus (with TFL), not the big gluteus maximus.' },
+  { id: 'band-hip-abduction', name: 'Standing band hip abduction', pattern: 'hip abduction', primary: ['glutes'], secondary: [], joints: ['hip abduction'], equipment: 'band', unilateral: true, load: 'weight', weightNote: 'band level', repsPer: 'side', step: 1, tagNote: 'Glutes = gluteus medius and minimus (with TFL), not the big gluteus maximus.' },
+
+  // ---------- Rotator cuff / scapular control ----------
+  { id: 'cable-external-rotation', name: 'Cable external rotation, elbow at side', pattern: 'shoulder external rotation', primary: ['rotator cuff'], secondary: ['rear delts'], joints: ['shoulder external rotation'], equipment: 'cable', unilateral: true, load: 'weight', repsPer: 'arm', step: 1.25, tagNote: 'Rotator cuff = infraspinatus and teres minor.' },
+  { id: 'band-external-rotation', name: 'Band external rotation, elbow at side', pattern: 'shoulder external rotation', primary: ['rotator cuff'], secondary: ['rear delts'], joints: ['shoulder external rotation'], equipment: 'band', unilateral: true, load: 'weight', weightNote: 'band level', repsPer: 'arm', step: 1, tagNote: 'Rotator cuff = infraspinatus and teres minor.' },
+  { id: 'band-face-pull', name: 'Band face pull', pattern: 'shoulder horizontal abduction', primary: ['rear delts', 'upper back'], secondary: ['rotator cuff', 'biceps'], joints: ['shoulder horizontal abduction', 'shoulder external rotation', 'scapular retraction'], equipment: 'band', unilateral: false, load: 'weight', weightNote: 'band level', step: 1 },
+  { id: 'cable-face-pull', name: 'Cable face pull', pattern: 'shoulder horizontal abduction', primary: ['rear delts', 'upper back'], secondary: ['rotator cuff', 'biceps'], joints: ['shoulder horizontal abduction', 'shoulder external rotation', 'scapular retraction'], equipment: 'cable', unilateral: false, load: 'weight', step: 2.5 },
+  { id: 'band-y-raise', name: 'Band Y-raise', pattern: 'scapular upward rotation', primary: ['upper back'], secondary: ['side delts', 'rear delts', 'rotator cuff'], joints: ['shoulder flexion (scapular plane)', 'scapular upward rotation'], equipment: 'band', unilateral: false, load: 'weight', weightNote: 'band level', step: 1, tagNote: 'Upper back here means mainly the lower trapezius.' },
+
+  // ---------- Jumping / landing ----------
+  { id: 'box-step-off', name: 'Low box step-off, stick the landing', pattern: 'landing', primary: ['quads', 'glutes'], secondary: ['calves', 'hamstrings'], joints: ['knee flexion (eccentric control)', 'hip flexion (eccentric control)', 'ankle dorsiflexion (eccentric control)'], equipment: 'bodyweight', unilateral: true, load: 'bodyweight', repsPer: 'leg', step: 2.5, tagNote: 'Landing drill: the muscles brake the knee, hip and ankle as they bend. Muscle tags are a reasonable approximation, not a precise breakdown.' },
+  { id: 'pogo-hops', name: 'Pogo hops', pattern: 'hopping', primary: ['calves'], secondary: ['quads'], joints: ['ankle plantar flexion', 'ankle dorsiflexion (eccentric control)'], equipment: 'bodyweight', unilateral: false, load: 'bodyweight', step: 2.5, tagNote: 'Mostly the Achilles tendon and calf acting as a spring.' },
 ];
 
 // Patterns that are close relatives (used as a weaker match than an exact pattern).
@@ -126,7 +156,10 @@ export const PATTERN_FAMILY = {
   'vertical pull': 'pull', 'horizontal pull': 'pull', 'shoulder extension': 'pull',
   'squat': 'knee-dominant', 'lunge': 'knee-dominant', 'knee extension': 'knee-dominant',
   'hip hinge': 'hip-dominant', 'hip extension (bent knee)': 'hip-dominant', 'knee flexion': 'hip-dominant',
-  'core flexion': 'core', 'core anti-extension': 'core',
+  'core flexion': 'core', 'core anti-extension': 'core', 'core anti-rotation': 'core', 'core anti-lateral flexion': 'core',
+  'ankle plantar flexion': 'ankle plantar flexion', 'hip abduction': 'hip abduction',
+  'shoulder external rotation': 'scapular', 'shoulder horizontal abduction': 'scapular', 'scapular upward rotation': 'scapular',
+  'landing': 'plyometric', 'hopping': 'plyometric',
   'elbow extension': 'elbow extension', 'elbow flexion': 'elbow flexion',
   'shoulder abduction': 'shoulder abduction',
 };

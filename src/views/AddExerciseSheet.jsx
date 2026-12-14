@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { Sheet, Stepper } from '../ui.jsx';
+import { Sheet, Stepper, isTimed } from '../ui.jsx';
 import { EQUIPMENT } from '../seed/exercises.js';
 
 const COMPOUND = ['horizontal push', 'vertical pull', 'horizontal pull', 'squat', 'lunge', 'hip hinge', 'hip extension (bent knee)'];
@@ -16,6 +16,7 @@ export function AddExerciseSheet({ exercises, mode, templateName, onAdd, onClose
   const [sets, setSets] = useState('3');
   const [repMin, setRepMin] = useState('8');
   const [repMax, setRepMax] = useState('12');
+  const [secs, setSecs] = useState('30');
 
   const toggle = (e) => setEquip(equip.includes(e) ? equip.filter((x) => x !== e) : [...equip, e]);
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -28,13 +29,23 @@ export function AddExerciseSheet({ exercises, mode, templateName, onAdd, onClose
     const ex = exercises[chosen];
     const n = (v, d) => { const x = parseInt(v, 10); return Number.isFinite(x) && x > 0 ? x : d; };
     const lo = n(repMin, 8), hi = Math.max(n(repMax, 12), lo);
-    const cfg = { exerciseId: chosen, sets: n(sets, 3), repMin: lo, repMax: hi, rest: COMPOUND.includes(ex.pattern) ? 90 : 60 };
+    const timed = isTimed(ex);
+    const cfg = timed
+      ? { exerciseId: chosen, sets: n(sets, 3), repMin: null, repMax: null, seconds: n(secs, 30), rest: 60 }
+      : { exerciseId: chosen, sets: n(sets, 3), repMin: lo, repMax: hi, rest: COMPOUND.includes(ex.pattern) ? 90 : 60 };
+    const per = ex.repsPer ? ` per ${ex.repsPer}` : '';
     const digits = (f) => (v) => f(v.replace(/[^0-9]/g, ''));
     return (
       <Sheet title={`Add ${ex.name}`} onClose={onClose}>
         <Stepper value={sets} placeholder={null} onChange={digits(setSets)} step={1} decimals={false} min={1} label="sets" />
-        <Stepper value={repMin} placeholder={null} onChange={digits(setRepMin)} step={1} decimals={false} min={1} label="reps, low end" />
-        <Stepper value={repMax} placeholder={null} onChange={digits(setRepMax)} step={1} decimals={false} min={1} label="reps, high end" />
+        {timed ? (
+          <Stepper value={secs} placeholder={null} onChange={digits(setSecs)} step={5} decimals={false} min={1} label={'target seconds' + per} />
+        ) : (
+          <>
+            <Stepper value={repMin} placeholder={null} onChange={digits(setRepMin)} step={1} decimals={false} min={1} label={'reps, low end' + per} />
+            <Stepper value={repMax} placeholder={null} onChange={digits(setRepMax)} step={1} decimals={false} min={1} label={'reps, high end' + per} />
+          </>
+        )}
         <p class="muted small">Rest {cfg.rest}s.</p>
         {mode === 'session' ? (
           <>
