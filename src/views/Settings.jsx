@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
-import { db, exportAll, importAll, validateBackup, swapExercise, uid, addExerciseToTemplate, removeFromTemplate } from '../db.js';
+import { db, exportAll, importAll, validateBackup, swapExercise, uid, addExerciseToTemplate, removeFromTemplate, getInSeason, setInSeason, setInSeasonSets } from '../db.js';
 import { useLive, go } from '../hooks.js';
-import { Sheet, Confirm, repRange } from '../ui.jsx';
+import { Sheet, Confirm, Stepper, repRange } from '../ui.jsx';
 import { AddExerciseSheet } from './AddExerciseSheet.jsx';
 import { SwapSheet } from './SwapSheet.jsx';
 
@@ -11,7 +11,9 @@ export function Settings() {
     exercises: Object.fromEntries((await db.exercises.toArray()).map((e) => [e.id, e])),
     types: await db.activityTypes.orderBy('order').toArray(),
     lastExport: (await db.meta.get('lastExport'))?.value,
+    inSeason: await getInSeason(),
   }), []);
+  const [inSeasonEdit, setInSeasonEdit] = useState(null); // {template, item}
   const [swap, setSwap] = useState(null);
   const [add, setAdd] = useState(null);       // template
   const [remove, setRemove] = useState(null); // {template, item}
@@ -62,6 +64,18 @@ export function Settings() {
         <span style="width:44px" />
       </header>
       <main class="pad">
+        <h3>Training</h3>
+        <button class="switch-row" role="switch" aria-checked={data.inSeason} onClick={() => setInSeason(!data.inSeason)}>
+          <div>
+            <div>In-season?</div>
+            <div class="muted small">{data.inSeason
+              ? 'On: main lifts drop to their in-season sets (2), same weights. Leg extensions and add-ons stay full.'
+              : 'Off: normal sets. Turn on in snowboard season.'}</div>
+          </div>
+          <span class={'switch' + (data.inSeason ? ' switch-on' : '')} />
+        </button>
+        <p class="muted small">Applies to workouts you start from now on. Workouts already started or done keep their sets.</p>
+
         <h3>Backup</h3>
         <p class="muted small">
           Your data lives only on this phone. {daysSince === null ? 'Never exported yet.' : `Last export ${daysSince === 0 ? 'today' : daysSince + ' days ago'}.`}
@@ -83,7 +97,10 @@ export function Settings() {
               <div class="slot-row">
                 <button class="list-item" onClick={() => setSwap({ templateId: t.id, item: it })}>
                   <div class="li-title">{data.exercises[it.exerciseId]?.name}</div>
-                  <div class="li-sub">{it.section ? it.section + ' · ' : ''}{it.sets} × {repRange(it)} · rest {it.rest}s · tap to swap</div>
+                  <div class="li-sub">{it.section ? it.section + ' · ' : ''}{it.sets} × {repRange(it, data.exercises[it.exerciseId])} · rest {it.rest}s · tap to swap</div>
+                </button>
+                <button class={'is-btn' + (it.inSeasonSets > 0 ? ' is-btn-set' : '')} aria-label="In-season sets" onClick={() => setInSeasonEdit({ template: t, item: it })}>
+                  In-season<br />{it.inSeasonSets > 0 ? `${it.inSeasonSets} sets` : 'same'}
                 </button>
                 <button class="icon-btn remove-btn" aria-label="Remove" onClick={() => setRemove({ template: t, item: it })}>✕</button>
               </div>
@@ -125,6 +142,8 @@ export function Settings() {
         />
       )}
 
+      {inSeasonEdit && <InSeasonSheet {...inSeasonEdit} ex={data.exercises[inSeasonEdit.item.exerciseId]} onClose={() => setInSeasonEdit(null)} />}
+
       {remove && (
         <Confirm title={`Remove ${data.exercises[remove.item.exerciseId]?.name}?`}
           text={`It's removed from ${remove.template.name} from now on. Past workouts and their logged sets stay as they are.`}
@@ -145,5 +164,20 @@ export function Settings() {
         </Sheet>
       )}
     </div>
+  );
+}
+
+function InSeasonSheet({ template, item, ex, onClose }) {
+  const [n, setN] = useState(String(item.inSeasonSets > 0 ? item.inSeasonSets : item.sets));
+  const v = parseInt(n, 10);
+  const ok = Number.isInteger(v) && v >= 1;
+  const save = async (val) => { await setInSeasonSets(template.id, item.slotId, val); onClose(); };
+  return (
+    <Sheet title={`${ex?.name} · in-season`} onClose={onClose}>
+      <p class="muted small">Normally {item.sets} sets. How many sets while In-season is on?</p>
+      <Stepper value={n} placeholder={null} onChange={(x) => setN(x.replace(/[^0-9]/g, ''))} step={1} decimals={false} min={1} label="in-season sets" />
+      <button class="btn btn-primary btn-block" disabled={!ok} onClick={() => save(v === item.sets ? null : v)}>Save</button>
+      <button class="btn btn-block" onClick={() => save(null)}>Same as normal ({item.sets} sets)</button>
+    </Sheet>
   );
 }

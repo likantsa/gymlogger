@@ -5,7 +5,7 @@ import {
   lastSlotSwap, addExerciseToSession,
 } from '../db.js';
 import { useLive, useWakeLock, useTick, useSwipe, go } from '../hooks.js';
-import { Sheet, Stepper, Confirm, fmt, parseNum, weightLabel, repRange } from '../ui.jsx';
+import { Sheet, Stepper, Confirm, fmt, parseNum, repRange, setLabel, amountUnit, isTimed } from '../ui.jsx';
 import { SwapSheet } from './SwapSheet.jsx';
 import { ChangeWorkoutSheet } from './ChangeWorkoutSheet.jsx';
 import { AddExerciseSheet } from './AddExerciseSheet.jsx';
@@ -41,7 +41,7 @@ export function Workout({ sessionId }) {
   const exercises = useLive(async () => Object.fromEntries((await db.exercises.toArray()).map((e) => [e.id, e])), []);
 
   const [weight, setWeight] = useState('');
-  const [reps, setReps] = useState('');
+  const [reps, setReps] = useState('');   // reps, or seconds for timed exercises
   const [warn, setWarn] = useState(null);
   const [toast, setToast] = useState(null);
   const [rest, setRest] = useState(loadRest);
@@ -103,11 +103,13 @@ export function Workout({ sessionId }) {
   const nextNo = exSets.length + 1;
   const ph = placeholderFor(nextNo, lastSets, exSets);
   const isBW = ex.load === 'bodyweight';
+  const timed = isTimed(ex);
   const phWeight = ph ? ph.weight : (isBW ? 0 : null);
-  const phReps = ph ? ph.reps : null;
+  // Placeholder for the reps/seconds field. Only use last time's value if it measured the same thing.
+  const phReps = timed ? (ph?.seconds ?? item.seconds ?? null) : (ph?.reps ?? null);
   const done = slotSets.length >= item.sets;
   const showEntry = !done || extra;
-  const repsUnit = ex.repsPer ? `reps per ${ex.repsPer}` : 'reps';
+  const repsUnit = amountUnit(ex);
 
   function move(d) {
     const n = Math.max(0, Math.min(session.items.length - 1, idx + d));
@@ -126,17 +128,18 @@ export function Workout({ sessionId }) {
     const w = weight !== '' ? parseNum(weight) : phWeight;
     const r = reps !== '' ? parseNum(reps) : phReps;
     if (!Number.isFinite(w) || !Number.isFinite(r) || !Number.isInteger(r) || r < 0) {
-      setWarn(['Enter weight and reps first']);
+      setWarn([timed ? 'Enter weight and seconds first (or use the timer)' : 'Enter weight and reps first']);
       return;
     }
-    const w8 = sanityWarnings({ weight: w, reps: r }, last.best);
+    const amt = timed ? { seconds: r } : { reps: r };
+    const w8 = sanityWarnings({ weight: w, ...amt }, last.best);
     if (w8.length && !warn?.confirm) { setWarn(Object.assign(w8, { confirm: true })); return; }
     saving.current = true;
     try {
-      const row = await logSet({ sessionId, slotId: item.slotId, exerciseId: item.exerciseId, weight: w, reps: r });
+      const row = await logSet({ sessionId, slotId: item.slotId, exerciseId: item.exerciseId, weight: w, ...amt });
       navigator.vibrate?.(30);
       setWeight(''); setReps(''); setWarn(null); setExtra(false);
-      setToast({ text: `Set ${slotSets.length + 1} saved: ${weightLabel(ex, w)} × ${r}`, id: row.id, at: Date.now() });
+      setToast({ text: `Set ${slotSets.length + 1} saved: ${setLabel(ex, row)}`, id: row.id, at: Date.now() });
       setTimeout(() => setToast((t) => (t && t.id === row.id ? null : t)), 5000);
 
       // Supersets: go straight to the partner exercise, rest after the last one.
@@ -174,7 +177,7 @@ export function Workout({ sessionId }) {
         <button class="icon-btn" onClick={() => go('#/')} aria-label="Back to week">‹</button>
         <div class="topbar-title">
           <div>{session.templateName}</div>
-          <div class="muted small">{active ? 'In progress' : 'Done'} · {dateStr}</div>
+          <div class="muted small">{active ? 'In progress' : 'Done'}{session.inSeason ? ' · in-season' : ''} · {dateStr}</div>
         </div>
         {active
           ? <button class="btn btn-small btn-primary" onClick={() => setSheet('finish')}>Finish</button>
@@ -186,7 +189,7 @@ export function Workout({ sessionId }) {
         {slotSwap && slotSwap.slotId === item.slotId && slotSwap.forEx === item.exerciseId && exercises[slotSwap.exerciseId] && (
           <button class="swap-hint" onClick={() => swapExercise({ sessionId, slotId: item.slotId, newExerciseId: slotSwap.exerciseId, permanent: false })}>
             <div class="swap-hint-name">Last time: {exercises[slotSwap.exerciseId].name}</div>
-            <div class="small">{slotSwap.sets.map((x) => `${weightLabel(exercises[slotSwap.exerciseId], x.weight)} × ${x.reps}`).join(' · ')} · tap to do it again</div>
+            <div class="small">{slotSwap.sets.map((x) => setLabel(exercises[slotSwap.exerciseId], x)).join(' · ')} · tap to do it again</div>
           </button>
         )}
         <div class="ex-head">
@@ -194,7 +197,9 @@ export function Workout({ sessionId }) {
           <button class="btn btn-small" onClick={() => setSheet('swap')}>⇄ Swap</button>
         </div>
         <div class="muted ex-meta">
-          {item.sets} sets · {repRange(item)} · rest {item.rest}s
+          {item.sets} sets · {repRange(item, ex)} · rest {item.rest}s
+          {item.fullSets && item.fullSets !== item.sets && <div class="small">In-season: {item.sets} instead of {item.fullSets} sets, same weights</div>}
+          {item.note && <div class="ex-note">{item.note}</div>}
           {item.exerciseId !== item.plannedExerciseId && <div class="small">Replaces {exercises[item.plannedExerciseId]?.name} today</div>}
           {item.added && <div class="small">Added to this workout</div>}
         </div>
@@ -213,8 +218,8 @@ export function Workout({ sessionId }) {
                 onClick={() => s && setSheet({ edit: s })}
               >
                 <span class="set-no">{i + 1}</span>
-                <span>{s ? <>{weightLabel(sx, s.weight)} × {s.reps}{s.exerciseId !== item.exerciseId && <span class="small muted"> ({sx.name})</span>}</> : <span class="muted">–</span>}</span>
-                <span class="muted">{l ? `${weightLabel(ex, l.weight)} × ${l.reps}` : ''}</span>
+                <span>{s ? <>{setLabel(sx, s)}{s.exerciseId !== item.exerciseId && <span class="small muted"> ({sx.name})</span>}</> : <span class="muted">–</span>}</span>
+                <span class="muted">{l ? setLabel(ex, l) : ''}</span>
               </button>
             );
           })}
@@ -228,9 +233,11 @@ export function Workout({ sessionId }) {
               step={ex.step || 2.5} min={isBW ? null : 0}
               label={isBW ? 'kg added' : 'kg'} sub={ex.weightNote}
             />
+            {timed && <HoldTimer target={Number.isFinite(phReps) && phReps > 0 ? phReps : null} perSide={ex.repsPer}
+              onStop={(sec) => { setReps(String(sec)); setWarn(null); }} />}
             <Stepper
               value={reps} placeholder={phReps} onChange={(v) => { setReps(v.replace(/[^0-9]/g, '')); setWarn(null); }}
-              step={1} decimals={false} label={repsUnit}
+              step={timed ? 5 : 1} decimals={false} label={repsUnit}
             />
             {warn && <div class={'warn' + (warn.confirm ? '' : ' warn-err')}>{warn.join(', ')}{warn.confirm ? ' — tap again to save anyway' : ''}</div>}
             <button class="btn btn-primary btn-log" onClick={confirm}>
@@ -279,7 +286,7 @@ export function Workout({ sessionId }) {
             return (
               <button class={'list-item' + (i === idx ? ' li-current' : '')} onClick={() => { setCurrentIndex(sessionId, i); setSheet(null); }}>
                 <div class="li-title">{n >= it.sets ? '✓ ' : ''}{exercises[it.exerciseId]?.name}</div>
-                <div class="li-sub">{it.section ? it.section + ' · ' : ''}{n}/{it.sets} sets · {repRange(it)}</div>
+                <div class="li-sub">{it.section ? it.section + ' · ' : ''}{n}/{it.sets} sets · {repRange(it, exercises[it.exerciseId])}</div>
               </button>
             );
           })}
@@ -327,20 +334,22 @@ export function Workout({ sessionId }) {
 }
 
 function EditSetSheet({ set, ex, onClose }) {
+  // A set keeps what it measured when logged (reps or seconds), even if the exercise changes later.
+  const timedSet = set.seconds !== null && set.seconds !== undefined;
   const [w, setW] = useState(fmt(set.weight));
-  const [r, setR] = useState(String(set.reps));
+  const [r, setR] = useState(String(timedSet ? set.seconds : set.reps));
   const [askDelete, setAskDelete] = useState(false);
   const [err, setErr] = useState('');
   const save = async () => {
     const wn = parseNum(w), rn = parseNum(r);
-    if (!Number.isFinite(wn) || !Number.isInteger(rn) || rn < 0) { setErr('Enter a valid weight and reps'); return; }
-    await editSet(set.id, { weight: wn, reps: rn });
+    if (!Number.isFinite(wn) || !Number.isInteger(rn) || rn < 0) { setErr(`Enter a valid weight and ${timedSet ? 'seconds' : 'reps'}`); return; }
+    await editSet(set.id, timedSet ? { weight: wn, seconds: rn } : { weight: wn, reps: rn });
     onClose();
   };
   return (
     <Sheet title={`Edit set ${set.setNumber} · ${ex.name}`} onClose={onClose}>
       <Stepper value={w} placeholder={null} onChange={setW} step={ex.step || 2.5} min={ex.load === 'bodyweight' ? null : 0} label={ex.load === 'bodyweight' ? 'kg added' : 'kg'} sub={ex.weightNote} />
-      <Stepper value={r} placeholder={null} onChange={(v) => setR(v.replace(/[^0-9]/g, ''))} step={1} decimals={false} label={ex.repsPer ? `reps per ${ex.repsPer}` : 'reps'} />
+      <Stepper value={r} placeholder={null} onChange={(v) => setR(v.replace(/[^0-9]/g, ''))} step={timedSet ? 5 : 1} decimals={false} label={(timedSet ? 'seconds' : 'reps') + (ex.repsPer ? ` per ${ex.repsPer}` : '')} />
       {err && <div class="warn warn-err">{err}</div>}
       {!askDelete ? (
         <div class="row-btns">
@@ -357,5 +366,32 @@ function EditSetSheet({ set, ex, onClose }) {
         </div>
       )}
     </Sheet>
+  );
+}
+
+/**
+ * Stopwatch for timed holds. Tap Start: 3 s to get into position, then it counts up and
+ * beeps at the target. Tap Stop: the held seconds go into the field below. Nothing is
+ * saved until you tap Log set, like any other set.
+ */
+function HoldTimer({ target, perSide, onStop }) {
+  const [run, setRun] = useState(null); // { goAt, beeped }
+  useTick(!!run, 200);
+  const now = Date.now();
+  const lead = run ? Math.ceil((run.goAt - now) / 1000) : 0;
+  const held = run && lead <= 0 ? Math.floor((now - run.goAt) / 1000) : 0;
+  useEffect(() => {
+    if (!run) return;
+    if (lead <= 0 && !run.started) { navigator.vibrate?.(60); setRun({ ...run, started: true }); }
+    if (target && held >= target && !run.beeped) { beep(); setRun({ ...run, started: true, beeped: true }); }
+  }, [lead, held]);
+  const start = () => { unlockAudio(); setRun({ goAt: Date.now() + 3000, beeped: false, started: false }); };
+  const stop = () => { if (lead <= 0) onStop(held); setRun(null); };
+  return (
+    <button class={'btn btn-block hold-timer' + (run ? ' hold-running' : '')} onClick={run ? stop : start}>
+      {!run && <>▶ Start timer{target ? ` · ${target} s` : ''}{perSide ? ` per ${perSide}` : ''}</>}
+      {run && lead > 0 && <>Get ready… {lead}</>}
+      {run && lead <= 0 && <><span class="hold-time">{mmss(held)}</span>{target ? <span class="small"> / {mmss(target)}</span> : null} · tap to stop</>}
+    </button>
   );
 }

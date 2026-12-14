@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { db, isoDate, parseDate, weekStart, addDays, isoWeek, getActiveSession, nextTemplateId, startSession, saveActivity } from '../db.js';
+import { db, isoDate, parseDate, weekStart, addDays, isoWeek, getActiveSession, nextTemplateId, startSession, saveActivity, getInSeason } from '../db.js';
 import { useLive, useSwipe, go } from '../hooks.js';
 import { Sheet, Stepper, Confirm } from '../ui.jsx';
 import { ChangeWorkoutSheet } from './ChangeWorkoutSheet.jsx';
@@ -18,7 +18,7 @@ export function Week() {
   const from = isoDate(start), to = isoDate(end), today = isoDate();
 
   const data = useLive(async () => {
-    const [sessions, activities, types, templates, program, active, nextId] = await Promise.all([
+    const [sessions, activities, types, templates, program, active, nextId, inSeason] = await Promise.all([
       db.sessions.where('date').between(from, to, true, true).toArray(),
       db.activities.where('date').between(from, to, true, true).toArray(),
       db.activityTypes.toArray(),
@@ -26,16 +26,18 @@ export function Week() {
       db.programs.get('main'),
       getActiveSession(),
       nextTemplateId(),
+      getInSeason(),
     ]);
     const setCounts = {};
     for (const s of sessions) setCounts[s.id] = await db.sets.where('sessionId').equals(s.id).count();
-    return { sessions, activities, types: Object.fromEntries(types.map((t) => [t.id, t])), typeList: types, templates, program, active, nextId, setCounts };
+    return { sessions, activities, types: Object.fromEntries(types.map((t) => [t.id, t])), typeList: types, templates, program, active, nextId, setCounts, inSeason };
   }, [from, to]);
 
   const swipe = useSwipe(() => setOffset(offset + 1), () => setOffset(offset - 1));
   if (!data) return <div class="page"><p class="muted pad">Loading…</p></div>;
 
-  const { sessions, activities, types, templates, program, active, nextId, setCounts } = data;
+  const { sessions, activities, types, templates, program, active, nextId, setCounts, inSeason } = data;
+  const perWeek = inSeason ? (program.inSeasonPerWeek || 2) : program.workoutsPerWeek;
   const gymDone = sessions.filter((s) => s.status === 'finished').length;
   const actMin = activities.reduce((a, x) => a + (x.durationMin || 0), 0);
   const nextT = templates.find((t) => t.id === nextId);
@@ -55,7 +57,7 @@ export function Week() {
 
       <main class="pad">
         <div class="summary">
-          <div><b>{gymDone}</b>/{program.workoutsPerWeek} gym</div>
+          <div><b>{gymDone}</b>/{perWeek} gym</div>
           <div><b>{activities.length}</b> activit{activities.length === 1 ? 'y' : 'ies'}{actMin ? ` · ${fmtDur(actMin)}` : ''}</div>
         </div>
 
@@ -72,7 +74,7 @@ export function Week() {
           <button class="hero" onClick={() => begin(nextT.id, today)}>
             <div class="hero-kicker">Next up</div>
             <div class="hero-title">Start {nextT.name}</div>
-            <div class="muted small">{nextT.items.length} exercises · today</div>
+            <div class="muted small">{nextT.items.length} exercises{inSeason ? ' · in-season' : ''} · today</div>
           </button>
         )}
 

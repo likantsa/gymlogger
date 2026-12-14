@@ -4,7 +4,10 @@ A personal workout logger that runs as a web app on your iPhone. It works offlin
 
 ## What it does
 - **Week view** (home): this week's gym workouts and activities, today highlighted. Swipe or use ‹ › to change weeks.
-- **Your program**: Full Body 1, 2 and 3, done in order on any days. "Next up" always shows the next one.
+- **Your program**: Full Body 1, 2 and 3, done in order on any days (no fixed weekdays). "Next up" always shows the next one in the rotation, so none gets skipped.
+- **In-season switch** (Settings → Training): new workouts use each exercise's in-season set count (main lifts 2 sets), same weights. Leg extensions, arms, core and add-ons stay at full volume. Change any exercise's in-season sets with its "In-season" button. Workouts already started or done never change. The weekly target shows 2 instead of 3.
+- **Add-ons** (snowboard season) at the end of each workout, with the effort target and cue under the name.
+- **Timed sets** (side plank): a timer replaces the rep count. Tap Start, 3 s to get in position, it beeps at the target; Stop fills in the seconds, then ✓ Log set.
 - **Set logging**: each exercise shows its set and rep range. Last session's weight and reps appear as grey numbers. Tap **✓ Log set** to save them as they are, or change them with − / + first. Every set is saved the moment you tap ✓.
 - **Rest timer** starts after each set (90 s for big lifts, 60 s for the rest). Supersets go straight to the partner exercise, then rest.
 - **Swap** any exercise for one with the same movement and muscles, filtered by the equipment you have. Choose "this session only" or "keep in program".
@@ -14,7 +17,7 @@ A personal workout logger that runs as a web app on your iPhone. It works offlin
 ## Weight conventions
 - Dumbbell exercises with two dumbbells: log the **total of both dumbbells**.
 - Single-arm row: the one dumbbell.
-- Lunges / single-arm work: reps are **per leg / per arm** (shown under the reps field).
+- Lunges / single-arm / per-side work: reps (or seconds) are **per leg / per arm / per side**. One number = one side. It shows as e.g. `12/side` in the log.
 - Bodyweight exercises: log **added** kg (0 = bodyweight; minus = assisted).
 
 ## Run locally
