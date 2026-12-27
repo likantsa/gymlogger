@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { db, switchSession, deleteSession } from '../db.js';
+import { db, switchSession, deleteSession, setCustomized } from '../db.js';
 import { useLive, go } from '../hooks.js';
 import { Sheet } from '../ui.jsx';
 
@@ -13,6 +13,9 @@ export function ChangeWorkoutSheet({ session, onClose }) {
   if (!data) return null;
   const { templates, count } = data;
   const loss = count > 0 ? `The ${count} set${count === 1 ? '' : 's'} you logged in ${session.templateName} will be deleted. This can't be undone.` : 'No sets logged yet, so nothing is lost.';
+
+  const base = templates.find((t) => t.id === session.templateId);
+  const toggleCustomized = async () => { await setCustomized(session.id, !session.customized); go('#/s/' + session.id); onClose(); };
 
   const run = async () => {
     if (pick === 'cancel') { await deleteSession(session.id); localStorage.removeItem('gymlog.rest'); go('#/'); }
@@ -35,6 +38,10 @@ export function ChangeWorkoutSheet({ session, onClose }) {
 
   return (
     <Sheet title="Change workout" onClose={onClose}>
+      <button class="list-item li-current" onClick={toggleCustomized}>
+        <div class="li-title">{session.customized ? `Make it a regular ${base.name}` : `Customize this ${base.name}`}</div>
+        <div class="li-sub">{session.customized ? 'Brings skipped exercises back' : 'Skip, swap or add exercises just for today'}{count > 0 ? ' · keeps your logged sets' : ''}</div>
+      </button>
       <p class="muted small">Started {session.templateName} by mistake? Pick the one you're doing instead.</p>
       {templates.filter((t) => t.id !== session.templateId).map((t) => (
         <button class="list-item" onClick={() => setPick(t.id)}>

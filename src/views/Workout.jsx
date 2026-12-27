@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   db, logSet, editSet, deleteSet, finishSession, deleteSession, reopenSession, setCurrentIndex,
   lastTimeSets, bestWeight, placeholderFor, sanityWarnings, swapExercise, parseDate,
-  lastSlotSwap, addExerciseToSession,
+  lastSlotSwap, addExerciseToSession, setSkipped, visibleIndex,
 } from '../db.js';
 import { useLive, useWakeLock, useTick, useSwipe, go } from '../hooks.js';
 import { Sheet, Stepper, Confirm, fmt, parseNum, repRange, setLabel, amountUnit, isTimed } from '../ui.jsx';
@@ -55,7 +55,7 @@ export function Workout({ sessionId }) {
   useWakeLock(active);
   useTick(!!rest);
 
-  const idx = session ? Math.min(session.currentIndex || 0, session.items.length - 1) : 0;
+  const idx = session ? visibleIndex(session.items, session.currentIndex) : 0;
   const item = session?.items[idx];
   const ex = item && exercises?.[item.exerciseId];
 
@@ -81,6 +81,10 @@ export function Workout({ sessionId }) {
     return () => { off = true; };
   }, [session?.id, item?.slotId, item?.exerciseId]);
 
+  // A customized workout opens on its exercise list, so you can pick what to skip first.
+  const ready = !!session && !!sets;
+  useEffect(() => { if (ready && active && session.customized && !sets.length) setSheet('list'); }, [ready, session?.customized]);
+
   // Rest timer finished?
   const restLeft = rest ? Math.ceil((rest.endsAt - Date.now()) / 1000) : 0;
   useEffect(() => {
@@ -97,6 +101,12 @@ export function Workout({ sessionId }) {
   if (!session || !sets || !exercises) return <div class="page"><p class="muted pad">Loading…</p></div>;
   if (!item) return <div class="page"><p class="pad">This workout has no exercises.</p></div>;
 
+  // Skipped exercises stay in the session but are left out of the flow.
+  const order = session.items.map((_, i) => i).filter((i) => !session.items[i].skipped);
+  const pos = order.indexOf(idx);
+  const isLast = pos === order.length - 1;
+  const addMode = session.customized ? 'customized' : 'session';
+
   const lastSets = last.key === item.exerciseId ? last.sets : [];
   const slotSets = sets.filter((x) => x.slotId === item.slotId);
   const exSets = slotSets.filter((x) => x.exerciseId === item.exerciseId);
@@ -112,8 +122,8 @@ export function Workout({ sessionId }) {
   const repsUnit = amountUnit(ex);
 
   function move(d) {
-    const n = Math.max(0, Math.min(session.items.length - 1, idx + d));
-    if (n !== idx) setCurrentIndex(sessionId, n);
+    const n = order[pos + d];
+    if (n !== undefined) setCurrentIndex(sessionId, n);
   }
 
   function startRest(seconds) {
@@ -144,9 +154,9 @@ export function Workout({ sessionId }) {
 
       // Supersets: go straight to the partner exercise, rest after the last one.
       if (item.superset) {
-        const group = session.items.map((it, i) => (it.superset === item.superset ? i : -1)).filter((i) => i >= 0);
-        const pos = group.indexOf(idx);
-        if (pos < group.length - 1) { await setCurrentIndex(sessionId, group[pos + 1]); return; }
+        const group = order.filter((i) => session.items[i].superset === item.superset);
+        const gpos = group.indexOf(idx);
+        if (gpos < group.length - 1) { await setCurrentIndex(sessionId, group[gpos + 1]); return; }
         startRest(item.rest);
         const first = session.items[group[0]];
         const firstDone = sets.filter((x) => x.slotId === first.slotId).length;
@@ -247,12 +257,12 @@ export function Workout({ sessionId }) {
         ) : (
           <div class="entry entry-done">
             <div class="entry-title">All {item.sets} sets done 💪</div>
-            {idx < session.items.length - 1
-              ? <button class="btn btn-primary btn-log" onClick={() => move(1)}>Next: {exercises[session.items[idx + 1].exerciseId]?.name} ›</button>
+            {!isLast
+              ? <button class="btn btn-primary btn-log" onClick={() => move(1)}>Next: {exercises[session.items[order[pos + 1]].exerciseId]?.name} ›</button>
               : active && <button class="btn btn-primary btn-log" onClick={() => setSheet('finish')}>Finish workout</button>}
             <div class="row-btns">
               <button class="btn btn-ghost" onClick={() => setExtra(true)}>+ Extra set</button>
-              {idx === session.items.length - 1 && <button class="btn btn-ghost" onClick={() => setSheet('add')}>+ Add exercise</button>}
+              {isLast && <button class="btn btn-ghost" onClick={() => setSheet('add')}>+ Add exercise</button>}
             </div>
           </div>
         )}
@@ -274,20 +284,25 @@ export function Workout({ sessionId }) {
       )}
 
       <nav class="ex-nav">
-        <button class="btn" disabled={idx === 0} onClick={() => move(-1)}>‹ Prev</button>
-        <button class="btn" onClick={() => setSheet('list')}>{idx + 1} / {session.items.length}</button>
-        <button class="btn" disabled={idx === session.items.length - 1} onClick={() => move(1)}>Next ›</button>
+        <button class="btn" disabled={pos === 0} onClick={() => move(-1)}>‹ Prev</button>
+        <button class="btn" onClick={() => setSheet('list')}>{pos + 1} / {order.length}</button>
+        <button class="btn" disabled={isLast} onClick={() => move(1)}>Next ›</button>
       </nav>
 
       {sheet === 'list' && (
         <Sheet title={session.templateName} onClose={() => setSheet(null)}>
+          {active && session.customized && <p class="muted small">Skip what you don't want today, and swap or add as you go. Your regular workouts stay the same.</p>}
           {session.items.map((it, i) => {
             const n = sets.filter((x) => x.slotId === it.slotId).length;
+            const canSkip = active && session.customized && (it.skipped || (n === 0 && order.length > 1));
             return (
-              <button class={'list-item' + (i === idx ? ' li-current' : '')} onClick={() => { setCurrentIndex(sessionId, i); setSheet(null); }}>
-                <div class="li-title">{n >= it.sets ? '✓ ' : ''}{exercises[it.exerciseId]?.name}</div>
-                <div class="li-sub">{it.section ? it.section + ' · ' : ''}{n}/{it.sets} sets · {repRange(it, exercises[it.exerciseId])}</div>
-              </button>
+              <div class="slot-row">
+                <button class={'list-item' + (i === idx ? ' li-current' : '') + (it.skipped ? ' li-skipped' : '')} disabled={it.skipped} onClick={() => { setCurrentIndex(sessionId, i); setSheet(null); }}>
+                  <div class="li-title">{n >= it.sets ? '✓ ' : ''}{exercises[it.exerciseId]?.name}</div>
+                  <div class="li-sub">{it.skipped ? 'Skipped' : <>{it.section ? it.section + ' · ' : ''}{n}/{it.sets} sets · {repRange(it, exercises[it.exerciseId])}</>}</div>
+                </button>
+                {canSkip && <button class="btn btn-small skip-btn" onClick={() => setSkipped(sessionId, it.slotId, !it.skipped)}>{it.skipped ? 'Undo' : 'Skip'}</button>}
+              </div>
             );
           })}
           <button class="btn btn-block" onClick={() => setSheet('add')}>+ Add exercise</button>
@@ -299,7 +314,7 @@ export function Workout({ sessionId }) {
 
       {sheet === 'swap' && (
         <SwapSheet
-          currentId={item.exerciseId} plannedId={item.plannedExerciseId} exercises={exercises} mode="session"
+          currentId={item.exerciseId} plannedId={item.plannedExerciseId} exercises={exercises} mode={addMode}
           onPick={(id, permanent) => swapExercise({ sessionId, slotId: item.slotId, newExerciseId: id, permanent })}
           onClose={() => setSheet(null)}
         />
@@ -309,13 +324,13 @@ export function Workout({ sessionId }) {
         sets.length === 0
           ? <Confirm title="Discard workout?" text="No sets logged, so nothing will be saved." yes="Discard" danger
               onYes={async () => { await finishSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
-          : <Confirm title="Finish workout?" text={`${sets.length} sets logged. ${session.items.filter((it) => sets.filter((x) => x.slotId === it.slotId).length < it.sets).length} exercises not complete.`} yes="Finish"
+          : <Confirm title="Finish workout?" text={`${sets.length} sets logged. ${session.items.filter((it) => !it.skipped && sets.filter((x) => x.slotId === it.slotId).length < it.sets).length} exercises not complete.`} yes="Finish"
               onYes={async () => { await finishSession(sessionId); setRest(null); saveRest(null); go('#/'); }} onClose={() => setSheet(null)} />
       )}
 
       {sheet === 'add' && (
         <AddExerciseSheet
-          exercises={exercises} mode="session" templateName={session.templateName}
+          exercises={exercises} mode={addMode} templateName={session.templateName}
           onAdd={async (cfg, alsoTemplate) => { const i = await addExerciseToSession({ sessionId, alsoTemplate, ...cfg }); await setCurrentIndex(sessionId, i); }}
           onClose={() => setSheet(null)}
         />

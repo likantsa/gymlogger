@@ -5,6 +5,7 @@ A personal workout logger that runs as a web app on your iPhone. It works offlin
 ## What it does
 - **Week view** (home): this week's gym workouts and activities, today highlighted. Swipe or use ‹ › to change weeks.
 - **Your program**: Full Body 1, 2 and 3, done in order on any days (no fixed weekdays). "Next up" always shows the next one in the rotation, so none gets skipped.
+- **Customized workout**: "Customize Full Body 3 for today" under Next up starts a one-off version of the suggested workout. Skip, swap or add exercises as you go. It takes that workout's turn (the next one is suggested after it), its sets count in each exercise's history, and your regular workouts never change. Already started the regular one? Exercise list → Change or cancel workout → Customize; logged sets stay.
 - **In-season switch** (Settings → Training): new workouts use each exercise's in-season set count (main lifts 2 sets), same weights. Leg extensions, arms, core and add-ons stay at full volume. Change any exercise's in-season sets with its "In-season" button. Workouts already started or done never change. The weekly target shows 2 instead of 3.
 - **Add-ons** (snowboard season) at the end of each workout, with the effort target and cue under the name.
 - **Timed sets** (side plank): a timer replaces the rep count. Tap Start, 3 s to get in position, it beeps at the target; Stop fills in the seconds, then ✓ Log set.

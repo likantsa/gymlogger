@@ -190,3 +190,7 @@ h3 { margin: 24px 0 8px; font-size: 15px; text-transform: uppercase; letter-spac
 .switch-on::after { left: 23px; background: #111; }
 .is-btn { flex: none; min-width: 64px; min-height: 44px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--card2); font-size: 13px; line-height: 1.1; cursor: pointer; }
 .is-btn-set { border-color: var(--accent); color: var(--accent); }
+
+/* customized workout: skipped exercises */
+.li-skipped .li-title { text-decoration: line-through; color: var(--muted); }
+.skip-btn { flex: none; min-width: 72px; margin-top: 8px; }

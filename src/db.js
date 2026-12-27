@@ -6,7 +6,7 @@ import { TEMPLATES, PROGRAM, ACTIVITY_TYPES, migrateTemplatesToV2 } from './seed
 // Schema. NEVER edit an existing version block: add a new db.version(n+1)
 // with an .upgrade() so data on the phone is migrated, not wiped.
 // ---------------------------------------------------------------------------
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export function createDb(name = 'gymlog') {
   const db = new Dexie(name);
@@ -31,6 +31,8 @@ export function createDb(name = 'gymlog') {
     await templates.bulkPut(migrateTemplatesToV2(await templates.toArray()));
     await tx.table('programs').toCollection().modify(migrateProgramToV2);
   });
+  // v3: customized workouts. Every workout logged before this was a regular one. Sets are not touched.
+  db.version(3).stores({}).upgrade((tx) => tx.table('sessions').toCollection().modify(migrateSessionToV3));
   db.on('populate', (tx) => {
     tx.table('exercises').bulkAdd(EXERCISES.map((e) => ({ ...e, custom: false })));
     tx.table('templates').bulkAdd(structuredClone(TEMPLATES));
@@ -45,6 +47,11 @@ function migrateProgramToV2(p) {
   return p;
 }
 
+function migrateSessionToV3(s) {
+  if (s.customized === undefined) s.customized = false;
+  return s;
+}
+
 /** Bring the tables of an older backup up to the current schema before importing. */
 export function migrateBackupData(data, fromVersion) {
   const out = { ...data };
@@ -52,6 +59,7 @@ export function migrateBackupData(data, fromVersion) {
     if (out.templates) out.templates = migrateTemplatesToV2(out.templates);
     if (out.programs) out.programs = out.programs.map((p) => migrateProgramToV2({ ...p }));
   }
+  if (fromVersion < 3 && out.sessions) out.sessions = out.sessions.map((s) => migrateSessionToV3({ ...s }));
   return out;
 }
 
@@ -104,6 +112,10 @@ export async function getActiveSession(d = db) {
   return d.sessions.where('status').equals('active').first();
 }
 
+/**
+ * The workout after the last one started, in program order. A customized workout keeps the
+ * templateId of the workout it stands in for, so it takes that workout's turn.
+ */
 export async function nextTemplateId(d = db, programId = 'main') {
   const program = await d.programs.get(programId);
   const ids = program.templateIds;
@@ -116,8 +128,10 @@ export async function nextTemplateId(d = db, programId = 'main') {
  * Start a session from a template. Copies the exercise list so later template edits never
  * change history. The In-season switch is read here, once: the session stores its own set
  * counts, so flipping the switch later never changes a started or finished workout.
+ * `customized`: a one-off version of the template. Exercises can be skipped, and nothing
+ * done in it changes the template.
  */
-export async function startSession(templateId, date = isoDate(), d = db) {
+export async function startSession(templateId, date = isoDate(), d = db, { customized = false } = {}) {
   return d.transaction('rw', d.sessions, d.templates, d.meta, async () => {
     const existing = await d.sessions.where('status').equals('active').first();
     if (existing) return existing.id;
@@ -125,7 +139,7 @@ export async function startSession(templateId, date = isoDate(), d = db) {
     const inSeason = await getInSeason(d);
     const id = uid();
     await d.sessions.add({
-      id, programId: 'main', templateId, templateName: t.name, date,
+      id, programId: 'main', templateId, templateName: sessionName(t, customized), date, customized,
       startedAt: Date.now(), finishedAt: null, status: 'active', currentIndex: 0, inSeason,
       items: t.items.map((it) => ({
         ...it, plannedExerciseId: it.exerciseId, fullSets: it.sets,
@@ -134,6 +148,48 @@ export async function startSession(templateId, date = isoDate(), d = db) {
     });
     return id;
   });
+}
+
+const sessionName = (template, customized) => (customized ? `Customized ${template.name}` : template.name);
+
+/**
+ * Turn a started workout into a customized one, or back into the regular one. Logged sets
+ * always stay. Going back to regular brings skipped exercises back.
+ */
+export async function setCustomized(id, customized, d = db) {
+  return d.transaction('rw', d.sessions, d.templates, async () => {
+    const s = await d.sessions.get(id);
+    const t = await d.templates.get(s.templateId);
+    const items = customized ? s.items : s.items.map((it) => ({ ...it, skipped: false }));
+    await d.sessions.update(id, { customized, templateName: sessionName(t, customized), items });
+  });
+}
+
+/**
+ * Skip an exercise in a customized workout, or bring it back. The slot stays in the session,
+ * marked as skipped, so the log shows what was left out. An exercise with logged sets can't
+ * be skipped (its sets would be hidden), and neither can the last one left.
+ */
+export async function setSkipped(sessionId, slotId, skipped, d = db) {
+  return d.transaction('rw', d.sessions, d.sets, async () => {
+    const s = await d.sessions.get(sessionId);
+    if (!s.customized) throw new Error('Only a customized workout can skip exercises');
+    if (skipped) {
+      const logged = await d.sets.where('sessionId').equals(sessionId).filter((x) => x.slotId === slotId).count();
+      if (logged) throw new Error('This exercise has logged sets');
+      if (!s.items.some((it) => it.slotId !== slotId && !it.skipped)) throw new Error('Keep at least one exercise');
+    }
+    const items = s.items.map((it) => (it.slotId === slotId ? { ...it, skipped } : it));
+    await d.sessions.update(sessionId, { items, currentIndex: visibleIndex(items, s.currentIndex) });
+  });
+}
+
+/** Index `i`, or the nearest exercise that isn't skipped (later ones first). */
+export function visibleIndex(items, i = 0) {
+  const at = Math.max(0, Math.min(i || 0, items.length - 1));
+  for (let k = at; k < items.length; k++) if (!items[k].skipped) return k;
+  for (let k = at - 1; k >= 0; k--) if (!items[k].skipped) return k;
+  return at;
 }
 
 export async function finishSession(id, d = db) {
@@ -284,6 +340,7 @@ export async function swapExercise({ sessionId, slotId, templateId, newExerciseI
       const items = s.items.map((it) => (it.slotId === slotId ? { ...it, exerciseId: newExerciseId } : it));
       await d.sessions.update(sessionId, { items });
       templateId = templateId || s.templateId;
+      if (s.customized) permanent = false; // a customized workout never changes the program
     }
     if (permanent && templateId) {
       const t = await d.templates.get(templateId);
@@ -297,6 +354,7 @@ export async function swapExercise({ sessionId, slotId, templateId, newExerciseI
  * What this slot looked like the last time this workout was done, if a DIFFERENT exercise
  * was used there than the one in the slot now (e.g. a one-off swap). Returns
  * { exerciseId, sets } or null. Histories stay separate: this is only a hint.
+ * Customized workouts count too, so weights from a one-off swap stay visible next time.
  */
 export async function lastSlotSwap(session, slotId, d = db) {
   const item = session.items.find((x) => x.slotId === slotId);
@@ -328,7 +386,7 @@ export async function addExerciseToSession({ sessionId, alsoTemplate, ...cfg }, 
     const slot = newSlot(cfg);
     const items = [...s.items, { ...slot, plannedExerciseId: slot.exerciseId, fullSets: slot.sets, added: true }];
     await d.sessions.update(sessionId, { items });
-    if (alsoTemplate && s.templateId) {
+    if (alsoTemplate && s.templateId && !s.customized) {
       const t = await d.templates.get(s.templateId);
       if (t) await d.templates.update(t.id, { items: [...t.items, slot] });
     }

@@ -42,7 +42,7 @@ export function Week() {
   const actMin = activities.reduce((a, x) => a + (x.durationMin || 0), 0);
   const nextT = templates.find((t) => t.id === nextId);
 
-  const begin = async (templateId, date) => { const id = await startSession(templateId, date); go('#/s/' + id); };
+  const begin = async (templateId, date, opts) => { const id = await startSession(templateId, date, db, opts); go('#/s/' + id); };
 
   return (
     <div class="page" {...swipe}>
@@ -70,13 +70,14 @@ export function Week() {
         ) : null}
         {active ? (
           <button class="btn btn-ghost btn-block" style="margin:-8px 0 10px" onClick={() => setChange(true)}>Wrong workout? Change or cancel</button>
-        ) : offset === 0 && nextT && (
+        ) : offset === 0 && nextT && (<>
           <button class="hero" onClick={() => begin(nextT.id, today)}>
             <div class="hero-kicker">Next up</div>
             <div class="hero-title">Start {nextT.name}</div>
             <div class="muted small">{nextT.items.length} exercises{inSeason ? ' · in-season' : ''} · today</div>
           </button>
-        )}
+          <button class="btn btn-block" style="margin:-4px 0 14px" onClick={() => begin(nextT.id, today, { customized: true })}>Customize {nextT.name} for today</button>
+        </>)}
 
         <div class="days">
           {DAY.map((name, i) => {
@@ -123,6 +124,7 @@ export function Week() {
                     <button class={'btn' + (t.id === nextId ? ' btn-outline-accent' : '')} onClick={() => begin(t.id, day)}>{t.name.replace('Full Body', 'FB')}</button>
                   ))}
                 </div>
+                {nextT && <button class="btn btn-block" onClick={() => begin(nextT.id, day, { customized: true })}>Customized {nextT.name}</button>}
               </div>
             )}
         </Sheet>

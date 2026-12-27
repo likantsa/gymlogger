@@ -5,6 +5,7 @@ import { EQUIPMENT } from '../seed/exercises.js';
 
 /**
  * mode 'session': pick, then choose "this session only" or "keep in program".
+ * mode 'customized': this session only.
  * mode 'template': change is permanent.
  */
 export function SwapSheet({ currentId, plannedId, exercises, mode, onPick, onClose }) {
@@ -15,7 +16,7 @@ export function SwapSheet({ currentId, plannedId, exercises, mode, onPick, onClo
   const list = rankSubstitutes(current, Object.values(exercises), { equipment: equip }).slice(0, 15);
   const toggle = (e) => setEquip(equip.includes(e) ? equip.filter((x) => x !== e) : [...equip, e]);
 
-  const pick = (id) => (mode === 'session' ? setChosen(id) : (onPick(id, true), onClose()));
+  const pick = (id) => (mode === 'session' ? setChosen(id) : (onPick(id, mode === 'template'), onClose()));
 
   if (chosen) {
     return (
