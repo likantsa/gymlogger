@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createDb, startSession, logSet, editSet, deleteSet, finishSession, lastTimeSets, placeholderFor,
   sanityWarnings, swapExercise, switchSession, lastSlotSwap, addExerciseToSession, addExerciseToTemplate, removeFromTemplate, exportAll, importAll, nextTemplateId, getActiveSession, saveActivity,
-  setInSeason, setInSeasonSets,
+  setInSeason, setInSeasonSets, setCustomized, setSkipped, visibleIndex,
 } from '../src/db.js';
 import { rankSubstitutes } from '../src/substitute.js';
 import { EXERCISES } from '../src/seed/exercises.js';
@@ -254,10 +254,10 @@ describe('migration v1 -> v2', () => {
     v1.close();
 
     const v2 = createDb(name); await v2.open();
-    expect(v2.verno).toBe(2);
+    expect(v2.verno).toBe(3);
     // logged data: byte-for-byte the same (reps on per-leg exercises were already per leg)
     expect((await v2.sets.toArray()).sort((x, y) => x.loggedAt - y.loggedAt)).toEqual(v1Sets);
-    expect(await v2.sessions.toArray()).toEqual(sessionsBefore);
+    expect(await v2.sessions.toArray()).toEqual(sessionsBefore.map((s) => ({ ...s, customized: false })));
     expect((await getActiveSession(v2)).id).toBe(s2);
     // library and templates
     expect(await v2.exercises.count()).toBe(EXERCISES.length);
@@ -362,5 +362,116 @@ describe('timed sets', () => {
   it('rejects fractional reps (they were never valid in the app)', async () => {
     const sid = await startSession('fb1', '2026-12-07', d);
     await expect(logSet({ sessionId: sid, slotId: 'fb1-1', exerciseId: 'box-squat-db', weight: 30, reps: 8.5 }, d)).rejects.toThrow();
+  });
+});
+
+describe('customized workout', () => {
+  const custom = (id = 'fb3', date = '2026-12-27') => startSession(id, date, d, { customized: true });
+  const bench = (sessionId, weight = 40) => logSet({ sessionId, slotId: 'fb3-3', exerciseId: 'db-bench-press', weight, reps: 10 }, d);
+
+  it("takes the suggested workout's turn, counts in history and leaves the template alone", async () => {
+    const before = await d.templates.toArray();
+    const two = await startSession('fb2', '2026-12-25', d);
+    await logSet({ sessionId: two, slotId: 'fb2-1', exerciseId: 'db-rdl', weight: 40, reps: 8 }, d);
+    await finishSession(two, d);
+    await d.sessions.update(two, { startedAt: 1 });
+    expect(await nextTemplateId(d)).toBe('fb3');
+
+    const sid = await custom();
+    await setSkipped(sid, 'fb3-1', true, d);
+    await bench(sid);
+    // Even if asked to, a customized workout must not change the program.
+    await swapExercise({ sessionId: sid, slotId: 'fb3-5', newExerciseId: 'cable-curl', permanent: true }, d);
+    await addExerciseToSession({ sessionId: sid, alsoTemplate: true, exerciseId: 'leg-extension', sets: 2, repMin: 10, repMax: 12, rest: 60 }, d);
+    await finishSession(sid, d);
+
+    const s = await d.sessions.get(sid);
+    expect([s.templateName, s.customized, s.templateId]).toEqual(['Customized Full Body 3', true, 'fb3']);
+    expect(s.items.filter((x) => x.skipped).map((x) => x.slotId)).toEqual(['fb3-1']);
+    expect(await nextTemplateId(d)).toBe('fb1');
+    expect(await d.templates.toArray()).toEqual(before);
+    const one = await startSession('fb1', '2026-12-29', d);
+    expect((await lastTimeSets('db-bench-press', one, d)).map((x) => x.weight)).toEqual([40]);
+  });
+
+  it('never hides logged sets, and keeps at least one exercise', async () => {
+    const sid = await custom();
+    await bench(sid);
+    await expect(setSkipped(sid, 'fb3-3', true, d)).rejects.toThrow('logged sets');
+    const s = await d.sessions.get(sid);
+    for (const it of s.items) if (it.slotId !== 'fb3-3') await setSkipped(sid, it.slotId, true, d);
+    expect((await d.sessions.get(sid)).currentIndex).toBe(2);
+    await d.sets.clear();
+    await expect(setSkipped(sid, 'fb3-3', true, d)).rejects.toThrow('at least one');
+  });
+
+  it('a regular workout can be customized and turned back without losing sets', async () => {
+    const sid = await startSession('fb3', '2026-12-27', d);
+    await bench(sid);
+    await expect(setSkipped(sid, 'fb3-1', true, d)).rejects.toThrow();
+    await setCustomized(sid, true, d);
+    await setSkipped(sid, 'fb3-1', true, d);
+    await setCustomized(sid, false, d);
+    const s = await d.sessions.get(sid);
+    expect([s.templateName, s.customized, s.items.some((x) => x.skipped)]).toEqual(['Full Body 3', false, false]);
+    expect(await d.sets.count()).toBe(1);
+  });
+
+  it('weights from a one-off swap are shown the next time the regular workout is done', async () => {
+    const sid = await custom();
+    await swapExercise({ sessionId: sid, slotId: 'fb3-3', newExerciseId: 'machine-chest-press' }, d);
+    await logSet({ sessionId: sid, slotId: 'fb3-3', exerciseId: 'machine-chest-press', weight: 50, reps: 10 }, d);
+    await finishSession(sid, d);
+    await d.sessions.update(sid, { startedAt: 1 });
+    const next = await d.sessions.get(await startSession('fb3', '2027-01-03', d));
+    expect(next.items.find((x) => x.slotId === 'fb3-3').exerciseId).toBe('db-bench-press');
+    const hint = await lastSlotSwap(next, 'fb3-3', d);
+    expect([hint.exerciseId, hint.sets.map((x) => x.weight)]).toEqual(['machine-chest-press', [50]]);
+  });
+
+  it.each([['fb1', 'fb2'], ['fb2', 'fb3'], ['fb3', 'fb1']])('customized %s is followed by %s; its weights show in the next regular and customized one', async (id, next) => {
+    const { slotId, exerciseId } = (await d.templates.get(id)).items[1];
+    const a = await custom(id);
+    await logSet({ sessionId: a, slotId, exerciseId, weight: 33, reps: 9 }, d);
+    await finishSession(a, d);
+    expect(await nextTemplateId(d)).toBe(next);
+    for (const customized of [false, true]) {
+      const b = await startSession(id, '2027-01-03', d, { customized });
+      expect((await lastTimeSets(exerciseId, b, d)).map((x) => [x.weight, x.reps])).toEqual([[33, 9]]);
+      await finishSession(b, d); // empty, so discarded
+    }
+  });
+
+  it('visibleIndex steps past skipped exercises', () => {
+    const items = [{ skipped: true }, {}, { skipped: true }];
+    expect([0, 1, 2, undefined].map((i) => visibleIndex(items, i))).toEqual([1, 1, 1, 1]);
+  });
+
+  it('survives export and import', async () => {
+    const sid = await custom();
+    await setSkipped(sid, 'fb3-1', true, d);
+    await bench(sid);
+    const d2 = createDb('t' + n++); await d2.open();
+    await importAll(structuredClone(await exportAll(d)), d2);
+    expect(await d2.sessions.get(sid)).toEqual(await d.sessions.get(sid));
+  });
+
+  it('v2 -> v3 keeps a workout in progress and its sets exactly as they were', async () => {
+    const name = 't' + n++;
+    const v2 = new Dexie(name);
+    v2.version(2).stores({
+      exercises: 'id, name', templates: 'id, order', programs: 'id',
+      sessions: 'id, date, status, startedAt', sets: 'id, sessionId, exerciseId, [exerciseId+loggedAt], loggedAt',
+      activityTypes: 'id, order', activities: 'id, date', meta: 'key',
+    });
+    await v2.open();
+    const session = { id: 'a', templateId: 'fb3', templateName: 'Full Body 3', date: '2026-12-27', startedAt: 5, status: 'active', currentIndex: 1, items: structuredClone(TEMPLATES[2].items) };
+    const set = { id: 'x', sessionId: 'a', slotId: 'fb3-3', exerciseId: 'db-bench-press', setNumber: 1, weight: 41.25, reps: 9, loggedAt: 6 };
+    await v2.table('sessions').add(session);
+    await v2.table('sets').add(set);
+    v2.close();
+    const d3 = createDb(name); await d3.open();
+    expect(await d3.sessions.toArray()).toEqual([{ ...session, customized: false }]);
+    expect(await d3.sets.toArray()).toEqual([set]);
   });
 });

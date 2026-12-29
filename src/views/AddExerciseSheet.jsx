@@ -7,6 +7,7 @@ const COMPOUND = ['horizontal push', 'vertical pull', 'horizontal pull', 'squat'
 /**
  * Pick an exercise to add, then set sets / rep range.
  * mode 'session': "This session only" or "Add to program too".
+ * mode 'customized': this session only.
  * mode 'template': adds to the template.
  */
 export function AddExerciseSheet({ exercises, mode, templateName, onAdd, onClose }) {
@@ -53,7 +54,7 @@ export function AddExerciseSheet({ exercises, mode, templateName, onAdd, onClose
             <button class="btn btn-block" onClick={() => { onAdd(cfg, true); onClose(); }}>Add to {templateName} for good</button>
           </>
         ) : (
-          <button class="btn btn-primary btn-block" onClick={() => { onAdd(cfg, true); onClose(); }}>Add to {templateName}</button>
+          <button class="btn btn-primary btn-block" onClick={() => { onAdd(cfg, mode === 'template'); onClose(); }}>Add to {templateName}</button>
         )}
         <button class="btn btn-ghost btn-block" onClick={() => setChosen(null)}>Back</button>
       </Sheet>
